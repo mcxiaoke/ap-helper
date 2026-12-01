@@ -84,6 +84,7 @@ cabbird_add_plugin(SpecialKiboMarkers
     SOURCES plugins/SpecialKiboMarkers/plugin.cpp
     MANIFEST plugins/SpecialKiboMarkers/manifest.json
     PACKAGE_NAME SpecialKiboMarkers)
+target_link_libraries(SpecialKiboMarkers PRIVATE nlohmann_json::nlohmann_json)
 
 cabbird_add_plugin(Collectibles
     SOURCES plugins/Collectibles/plugin.cpp
@@ -142,6 +143,13 @@ cabbird_add_plugin(AlwaysCrit
     MANIFEST plugins/AlwaysCrit/manifest.json
     PACKAGE_NAME AlwaysCrit)
 target_link_libraries(AlwaysCrit PRIVATE nlohmann_json::nlohmann_json)
+
+cabbird_add_plugin(RarityScan
+    SOURCES plugins/RarityScan/plugin.cpp
+    MANIFEST plugins/RarityScan/manifest.json
+    PACKAGE_NAME RarityScan)
+target_link_libraries(RarityScan PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(RarityScan PRIVATE /utf-8)
 
 endif()
 

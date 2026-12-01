@@ -20,7 +20,8 @@
 | Free Flight | `cabbird.free-flight` | 镜头方向自由移动、升降与悬停 |
 | God Mode | `cabbird.god-mode` | 当前受控英雄的游戏原生无敌效果 |
 | 必定暴击（Always Crit） | `cabbird.always-crit` | 调整受控玩家伤害的暴击随机值 |
-| 特殊奇波标记（Special Kibo Markers） | `cabbird.special-kibo-markers` | 无视距离同时显示多个特殊奇波的原生引导图标 |
+| 特殊奇波标记（Special Kibo Markers） | `cabbird.special-kibo-markers` | 按自定义距离显示多个特殊奇波的原生引导图标 |
+| 稀有度扫描（Rarity Scan） | `cabbird.rarity-scan` | 扫描整张地图的野奇波，显示稀有度并可逐个传送 |
 | Collectibles | `cabbird.collectibles` | 扫描当前大地图，逐个传送并交互收集 |
 | Auto Puzzle | `cabbird.auto-puzzle` | 原生解谜完成流程与可选的附近修理确认 |
 | Auto Loot | `cabbird.auto-loot` | 按距离与 Action 白名单执行附近原生交互 |
@@ -47,6 +48,8 @@
 | Move Speed | `config-movement-settings.json` |
 | 全局速度（Global Speed） | `config-global-speed-settings.json` |
 | 必定暴击（Always Crit） | `config-always-crit-settings.json` |
+| 特殊奇波标记（Special Kibo Markers） | `config-special-kibo-markers-settings.json` |
+| 稀有度扫描（Rarity Scan） | `config-settings.json` |
 | Story Tools | `config-settings.json` |
 | Free Flight | `config-free-flight-settings.json` |
 | Collectibles | `config-settings.json` |
@@ -59,7 +62,7 @@
 旧格式不自动迁移；与当前配置格式不符时使用默认值，修改后按新格式保存。
 例如 Move Speed 的完整路径为
 `Cabbird/config/plugins/cabbird.move-speed/config-movement-settings.json`。
-Player Coordinates、Story Tools、FakeUID、IL2CPP Dump、Move Speed、Free Flight、Collectibles、Auto Puzzle、Auto Loot、BetterPose、Camera Tools、帧率解锁（FPS Unlock）、全局速度（Global Speed）和必定暴击（Always Crit）使用宿主管理的窗口，其位置、尺寸与开合状态另存于
+Player Coordinates、Story Tools、FakeUID、IL2CPP Dump、Move Speed、Free Flight、Collectibles、Auto Puzzle、Auto Loot、BetterPose、Camera Tools、帧率解锁（FPS Unlock）、全局速度（Global Speed）、必定暴击（Always Crit）、特殊奇波标记（Special Kibo Markers）和稀有度扫描（Rarity Scan）使用宿主管理的窗口，其位置、尺寸与开合状态另存于
 `Cabbird/state/ui-window-state.json`。
 当前实体、列表选择、运行计数和排队中的游戏操作不保存，也不会在下次加载时重复执行。
 插件窗口只展示功能控件与业务数据。诊断说明和运行统计不显示在窗口底部；实际失败按事件或状态变化写入日志，正常等待和持续运行不刷日志。
@@ -68,8 +71,10 @@ Player Coordinates、Story Tools、FakeUID、IL2CPP Dump、Move Speed、Free Fli
 
 在插件管理器中启用后，当前世界已收到刷新信息的特殊奇波同时显示原生引导图标与距离，
 远处目标可使用游戏已有的刷新坐标，不要求对应实体已加载。近处目标也保留同款引导图标。
-捕获、刷新信息移除和场景切换由游戏原有流程更新，停用时恢复原生距离范围。
-此插件没有独立窗口或额外设置，加载开关由宿主保存。
+可在窗口中开启或关闭并调整标记距离（0–10000 米，默认 1000 米，0 表示不限距离），避免全图无上限扫描带来过多帧开销。
+捕获、刷新信息移除和场景切换由游戏原有流程更新，关闭开关或停用插件时恢复原生距离范围。
+
+保存项：启用状态与标记距离。
 
 ## Entity Overlay
 
@@ -322,6 +327,13 @@ GPU 频率、温度和功耗沿用 NVIDIA NVML，其他显卡的这些项目显�
 ## No Skill Cooldown
 
 清除当前角色与奇波的技能冷却与充能，在插件管理器中加载即生效，由宿主开关控制。
+
+## 稀有度扫描（Rarity Scan）
+
+扫描整张大地图上的野奇波，列出它们的稀有度（普通、异色、闪光、星彩等），并支持逐个传送或手动触发全图分块遍历。
+扫描只读取服务端下发的地图数据与游戏配置表，不会修改配置表缓存，也不会采集或捕获任何奇波。
+
+保存项：页码、稀有度筛选、显示已捕获的奇波、仅当前地图与名字筛选。
 
 ## 插件包更新
 

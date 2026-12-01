@@ -3,9 +3,14 @@
   "locale": "zh-CN",
   "messages": {
     "window.title": "特殊奇波标记",
-    "plugin.description": "无视距离同时显示多个特殊奇波的原生引导图标",
+    "plugin.description": "自定义距离范围并同时显示多个特殊奇波的原生引导图标",
+    "settings.enabled": "启用特殊奇波标记",
+    "settings.distance": "标记距离（米，0 表示不限）",
+    "settings.reset": "恢复默认",
     "log.binding": "特殊奇波标记：游戏标记元数据不可用或不兼容",
     "log.apply": "特殊奇波标记：无法更新原生标记范围",
-    "log.restore": "特殊奇波标记：无法恢复原生标记范围"
+    "log.restore": "特殊奇波标记：无法恢复原生标记范围",
+    "log.save_failed": "特殊奇波标记：设置无法排队保存",
+    "log.draw_failed": "特殊奇波标记：窗口更新失败"
   }
 }
