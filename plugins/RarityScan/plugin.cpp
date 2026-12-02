@@ -209,6 +209,7 @@ struct Settings {
     int showTaken{0};
     int currentMapOnly{1};
     int showMarkers{1};
+    int allowTeleport{0};
     std::string nameFilter;
     bool operator==(const Settings&) const = default;
 };
@@ -221,6 +222,7 @@ void to_json(Json& j, const Settings& s) {
         {"showTaken", s.showTaken},
         {"currentMapOnly", s.currentMapOnly},
         {"showMarkers", s.showMarkers},
+        {"allowTeleport", s.allowTeleport},
         {"nameFilter", s.nameFilter},
     };
 }
@@ -230,6 +232,7 @@ void from_json(const Json& j, Settings& s) {
     s.showTaken = j.value("showTaken", 0);
     s.currentMapOnly = j.value("currentMapOnly", 1);
     s.showMarkers = j.value("showMarkers", 1);
+    s.allowTeleport = j.value("allowTeleport", 0);
     s.nameFilter = j.value("nameFilter", std::string());
     s.categories.clear();
     if (const auto found = j.find("categories"); found != j.end() && found->is_array()) {
@@ -258,6 +261,7 @@ Json SettingsSchema() {
             {"showTaken", {{"type", "integer"}, {"minimum", 0}, {"maximum", 1}}},
             {"currentMapOnly", {{"type", "integer"}, {"minimum", 0}, {"maximum", 1}}},
             {"showMarkers", {{"type", "integer"}, {"minimum", 0}, {"maximum", 1}}},
+            {"allowTeleport", {{"type", "integer"}, {"minimum", 0}, {"maximum", 1}}},
             {"nameFilter", {{"type", "string"}, {"maxLength", 128}}},
         }},
     };
@@ -270,6 +274,7 @@ bool Valid(const Settings& s) {
         Toggle(s.showTaken) &&
         Toggle(s.currentMapOnly) &&
         Toggle(s.showMarkers) &&
+        Toggle(s.allowTeleport) &&
         s.nameFilter.size() <= 128;
 }
 
@@ -709,6 +714,24 @@ struct AppearanceLayout {
     std::array<std::uint32_t, 4> offsets{}; // specialIndex, specialType, color, colorful
 };
 
+struct MapLocateLayout {
+    bool checked{};
+    bool valid{};
+    Class* optionsClass{};
+    Class* bigMapClass{};
+    std::uint32_t areaIdOffset{};
+    std::uint32_t bigMapAreaIdOffset{};
+    std::uint32_t initAllFinishedOffset{};
+    const Method* createInstance{};
+    const Method* uiOpen{};
+    const Method* uiIsPageShowed{};
+    const Method* uiGetPage{};
+    const Method* focusTargetPoint{};
+    const Method* setMapPosition{};
+    const Method* getItemAreaId{};
+    const Method* getItemAreaIdWithPos{};
+};
+
 struct SyncLayout {
     Class* syncClass{};
     const Method* getSpecialType{};
@@ -751,11 +774,20 @@ struct Context {
     std::atomic_bool faulted{false};
     std::atomic_bool manualRequested{false};
     std::atomic<std::uint64_t> manualKey{0};
+    std::atomic_bool locateRequested{false};
+    std::atomic<std::uint64_t> locateKey{0};
     std::atomic<std::uint64_t> highlightedKey{0};
     std::atomic_bool hasOverlayTargets{false};
     bool manualPending_{};
     std::uint64_t pendingManualKey_{};
     Clock::time_point manualDeadline_{};
+    bool locatePending_{};
+    std::uint64_t pendingLocateKey_{};
+    bool focusPending_{};
+    std::int32_t pendingFocusAreaId_{};
+    std::int32_t pendingFocusTargetId_{};
+    Vector3 pendingFocusPos_{};
+    Clock::time_point focusDeadline_{};
     bool verifyPending_{};
     std::uint32_t verifyBaselineSeq_{};
     Clock::time_point verifyDeadline_{};
@@ -773,6 +805,7 @@ struct Context {
     Field *mapField_{}, *localField_{}, *serverField_{}, *syncField_{}, *bornPositionField_{};
     SyncLayout syncLayout_;
     AppearanceLayout appearanceLayout_;
+    MapLocateLayout locateLayout_;
 
     std::int32_t worldId_{};
     std::int32_t completeState_{}, incompleteState_{};
@@ -783,6 +816,7 @@ struct Context {
     std::uint32_t tick_{};
 
     std::map<std::int32_t, std::string> areaNames_;
+    std::map<std::int32_t, std::int32_t> sceneDefaultArea_;
     std::string worldName_;
 
     std::vector<std::size_t> wholeMapKinds_;
@@ -928,7 +962,8 @@ void LoadKnownFromDisk(Context& c) {
             }
             target.worldId = entry.value().value("worldId", 0);
             target.pointId = entry.value().value("pointId", 0);
-            target.taken = false;
+            target.taken = entry.value().value("taken", false);
+            target.active = entry.value().value("active", true);
             if (entry.value().contains("position") && entry.value()["position"].is_array()) {
                 const auto& values = entry.value()["position"];
                 for (std::size_t index = 0; index < values.size() && index < 3; ++index)
@@ -950,6 +985,7 @@ std::string SerializeKnownJson(const Context& c) {
             {"specialValue", target.specialValue}, {"colorfulId", target.colorfulId},
             {"groupId", target.groupId}, {"petId", target.petId}, {"kind", target.kind},
             {"name", target.name}, {"petName", target.petName}, {"taken", target.taken},
+            {"active", target.active},
             {"worldId", target.worldId}, {"pointId", target.pointId},
             {"position", {target.position[0], target.position[1], target.position[2]}},
         };
@@ -1139,11 +1175,12 @@ bool WalkTable(const Runtime& runtime, const char* tableName, const char* rowTyp
 std::map<std::int32_t, std::string> BuildAreaNames(const Runtime& runtime, Context& c) {
     std::map<std::int32_t, std::string> names;
     WalkTable(runtime, "TDWorldAreaTable", "Azur.Gameplay.Table.TDWorldArea",
-        [&](std::int32_t, Object* row) -> bool {
+        [&](std::int32_t id, Object* row) -> bool {
             auto* rowClass = runtime.Functions().il2cpp_object_get_class(row);
             const auto* sceneGetter = runtime.FindMethodBySignature(rowClass, "get_sceneId", {});
             std::int32_t sceneId{};
             if (!sceneGetter || !StructValue(runtime, sceneGetter, row, sceneId) || !sceneId) return true;
+            if (id > 0 && !c.sceneDefaultArea_.count(sceneId)) c.sceneDefaultArea_[sceneId] = id;
             const auto* nameGetter = runtime.FindMethodBySignature(rowClass, "get_name", {});
             std::string name = LocalizedName(runtime, c, row, nameGetter);
             const auto* cityGetter = runtime.FindMethodBySignature(rowClass, "get_multiPlayerCityName", {});
@@ -1942,7 +1979,7 @@ Walk ScanWholeMapPets(const Runtime& runtime, Context& c) {
         target.position[0] = position.x;
         target.position[1] = position.y;
         target.position[2] = position.z;
-        target.taken = specialType != 0 && done;
+        target.taken = done || !active;
         target.active = active;
 
         c.known_[std::make_pair(target.worldId, objectId)] = std::move(target);
@@ -2070,9 +2107,9 @@ void Publish(Context& c) {
         const auto& target = entry.second;
         if (target.specialType) {
             ++rareTotal;
-            if (target.taken) ++rareTaken;
+            if (target.taken || !target.active) ++rareTaken;
         }
-        if (target.taken && !opts.showTaken) continue;
+        if ((target.taken || !target.active) && !opts.showTaken) continue;
         if (opts.currentMapOnly) {
             if (!target.worldId) continue;
             if (c.worldId_ && target.worldId != c.worldId_) continue;
@@ -2081,11 +2118,19 @@ void Publish(Context& c) {
     }
     for (const auto& target : c.nodeTargets_) {
         if (target.objectId && c.known_.count(std::make_pair(target.worldId, target.objectId))) continue;
+        if ((target.taken || !target.active) && !opts.showTaken) continue;
         if (opts.currentMapOnly) {
             if (!target.worldId) continue;
             if (c.worldId_ && target.worldId != c.worldId_) continue;
         }
         c.targets_.push_back(target);
+    }
+
+    std::map<std::string, std::uint32_t> names;
+    for (const auto& target : c.targets_) {
+        const auto& name = target.petName;
+        if (name.empty() || name.rfind("obj=", 0) == 0 || name.rfind("objId=", 0) == 0) continue;
+        ++names[name];
     }
 
     if (!opts.nameFilter.empty()) {
@@ -2132,12 +2177,6 @@ void Publish(Context& c) {
         model.categories.push_back(std::move(row));
     }
 
-    std::map<std::string, std::uint32_t> names;
-    for (const auto& entry : c.known_) {
-        const auto& name = entry.second.petName;
-        if (name.empty() || name.rfind("obj=", 0) == 0 || name.rfind("objId=", 0) == 0) continue;
-        ++names[name];
-    }
     for (const auto& [name, count] : names) model.names.push_back({name, count});
     std::stable_sort(model.names.begin(), model.names.end(),
         [](const NameRow& left, const NameRow& right) {
@@ -2284,6 +2323,273 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* user, const CabbirdIl2CppApiV1* a
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
+bool ResolveMapLocateLayout(const Runtime& runtime, Context& c) {
+    if (c.locateLayout_.checked) return c.locateLayout_.valid;
+    c.locateLayout_.checked = true;
+    const auto& api = runtime.Functions();
+    if (!api.il2cpp_type_get_object || !api.il2cpp_string_new || !c.metadata ||
+        !c.metadata->resolve_instance_field)
+        return false;
+
+    auto* optionsClass = runtime.FindClassAnyImage("Lens.Gameplay.UI", "PageBigMapOptions");
+    auto* activatorClass = runtime.FindClassAnyImage("System", "Activator");
+    auto* uiManagerClass = runtime.FindClassAnyImage("Azur.Gameplay.UI", "UIManager");
+    auto* bigMapClass = runtime.FindClassAnyImage("Lens.Gameplay.UI", "PageBigMap");
+    if (!optionsClass || !activatorClass || !uiManagerClass || !bigMapClass) return false;
+
+    const auto* createInstance = runtime.FindMethodBySignature(activatorClass, "CreateInstance", {"System.Type"});
+    const auto* uiOpen = runtime.FindMethodBySignature(uiManagerClass, "Open",
+        {"System.String", "Azur.Gameplay.UI.UIOptions", "System.Action<System.Boolean>", "System.Boolean"});
+    const auto* uiIsPageShowed = runtime.FindMethodBySignature(uiManagerClass, "IsPageShowed", {"System.String"});
+    const auto* uiGetPage = runtime.FindMethodBySignature(uiManagerClass, "GetPage", {"System.String"});
+    if (!createInstance || !uiOpen) return false;
+
+    CabbirdUnityFieldResultV1 areaIdRes{sizeof(areaIdRes)};
+    const CabbirdUnityFieldRequestV1 areaIdReq{sizeof(areaIdReq), sizeof(std::int32_t),
+        StringView("Lens.Gameplay.UI.PageBigMapOptions"), StringView("areaId"), StringView("System.Int32")};
+    if (!Succeeded(c.metadata->resolve_instance_field(c.metadata->user, &areaIdReq, &areaIdRes)))
+        return false;
+
+    CabbirdUnityFieldResultV1 bigMapAreaRes{sizeof(bigMapAreaRes)};
+    const CabbirdUnityFieldRequestV1 bigMapAreaReq{sizeof(bigMapAreaReq), sizeof(std::int32_t),
+        StringView("Lens.Gameplay.UI.PageBigMap"), StringView("areaId"), StringView("System.Int32")};
+    const bool hasBigMapArea = Succeeded(c.metadata->resolve_instance_field(
+        c.metadata->user, &bigMapAreaReq, &bigMapAreaRes));
+
+    CabbirdUnityFieldResultV1 initDoneRes{sizeof(initDoneRes)};
+    const CabbirdUnityFieldRequestV1 initDoneReq{sizeof(initDoneReq), 1u,
+        StringView("Lens.Gameplay.UI.PageBigMap"), StringView("initAllFinished"), StringView("System.Boolean")};
+    const bool hasInitDone = Succeeded(c.metadata->resolve_instance_field(
+        c.metadata->user, &initDoneReq, &initDoneRes));
+
+    c.locateLayout_.optionsClass = optionsClass;
+    c.locateLayout_.bigMapClass = bigMapClass;
+    c.locateLayout_.areaIdOffset = areaIdRes.offset;
+    c.locateLayout_.bigMapAreaIdOffset = hasBigMapArea ? bigMapAreaRes.offset : 0u;
+    c.locateLayout_.initAllFinishedOffset = hasInitDone ? initDoneRes.offset : 0u;
+    c.locateLayout_.createInstance = createInstance;
+    c.locateLayout_.uiOpen = uiOpen;
+    c.locateLayout_.uiIsPageShowed = uiIsPageShowed;
+    c.locateLayout_.uiGetPage = uiGetPage;
+    c.locateLayout_.focusTargetPoint = runtime.FindMethodBySignature(bigMapClass, "FocusTargetPoint",
+        {"UnityEngine.Vector3"});
+    c.locateLayout_.setMapPosition = runtime.FindMethodBySignature(bigMapClass, "SetMapPosition",
+        {"UnityEngine.Vector3"});
+    auto* mapManagerClass = runtime.FindClassAnyImage("Azur.Gameplay.World", "WorldMapMgr");
+    if (mapManagerClass) {
+        c.locateLayout_.getItemAreaId = runtime.FindMethodBySignature(mapManagerClass, "GetItemAreaId",
+            {"System.Int32", "System.Int32"});
+        c.locateLayout_.getItemAreaIdWithPos = runtime.FindMethodBySignature(mapManagerClass, "GetItemAreaIdWithPos",
+            {"System.Int32", "UnityEngine.Vector3"});
+    }
+    c.locateLayout_.valid = c.locateLayout_.focusTargetPoint != nullptr || c.locateLayout_.setMapPosition != nullptr;
+    return c.locateLayout_.valid;
+}
+
+bool TryFocusOpenBigMap(const Runtime& runtime, Context& c, Object* pageKey, std::int32_t areaId,
+                        const Vector3& pos, std::int32_t targetId, const char* tag) {
+    const auto& api = runtime.Functions();
+    if (!c.locateLayout_.uiIsPageShowed || !c.locateLayout_.uiGetPage) return false;
+    bool shown = false;
+    void* showArgs[]{pageKey};
+    if (!Value(runtime, c.locateLayout_.uiIsPageShowed, nullptr, showArgs, shown) || !shown) return false;
+
+    Object* page{};
+    void* getArgs[]{pageKey};
+    if (!Invoke(runtime, c.locateLayout_.uiGetPage, nullptr, getArgs, page) || !page) return false;
+    if (!api.il2cpp_class_is_assignable_from ||
+        !api.il2cpp_class_is_assignable_from(c.locateLayout_.bigMapClass, api.il2cpp_object_get_class(page)))
+        return false;
+
+    if (c.locateLayout_.bigMapAreaIdOffset) {
+        std::int32_t openAreaId = 0;
+        std::memcpy(&openAreaId,
+            reinterpret_cast<const std::uint8_t*>(page) + c.locateLayout_.bigMapAreaIdOffset,
+            sizeof(openAreaId));
+        if (openAreaId != areaId) return false;
+    }
+    if (c.locateLayout_.initAllFinishedOffset) {
+        std::uint8_t finished = 0;
+        std::memcpy(&finished,
+            reinterpret_cast<const std::uint8_t*>(page) + c.locateLayout_.initAllFinishedOffset,
+            sizeof(finished));
+        if (finished == 0) return false;
+    }
+
+    Vector3 focusPos = pos;
+    void* focusArgs[]{&focusPos};
+    Object* ignored{};
+    const auto* method = c.locateLayout_.focusTargetPoint
+        ? c.locateLayout_.focusTargetPoint
+        : c.locateLayout_.setMapPosition;
+    if (!Invoke(runtime, method, page, focusArgs, ignored)) return false;
+
+    char posBuf[96]{};
+    std::snprintf(posBuf, sizeof(posBuf), "%.1f, %.1f, %.1f", pos.x, pos.y, pos.z);
+    LogMessage(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO,
+        std::string("RarityScan locate focused (") + tag + "): id=" + std::to_string(targetId) +
+        " area=" + std::to_string(areaId) + " pos=(" + posBuf + ")");
+    return true;
+}
+
+void LocateTargetOnMap(const Runtime& runtime, Context& c, const Target& target) {
+    if (!ResolveMapLocateLayout(runtime, c)) {
+        LogMessage(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "RarityScan locate failed: PageBigMap API unavailable");
+        return;
+    }
+    const auto& api = runtime.Functions();
+    const Vector3 pos{
+        static_cast<float>(target.position[0]),
+        static_cast<float>(target.position[1]),
+        static_cast<float>(target.position[2]),
+    };
+
+    if (c.areaNames_.empty()) c.areaNames_ = BuildAreaNames(runtime, c);
+
+    std::int32_t areaId = 0;
+    const std::int32_t worldArg = target.worldId > 0 ? target.worldId : c.worldId_;
+    if (worldArg > 0 && c.methods_[static_cast<std::size_t>(Call::MapManager)]) {
+        Object* mapManager{};
+        if (Invoke(runtime, c.methods_[static_cast<std::size_t>(Call::MapManager)], nullptr, nullptr, mapManager) &&
+            mapManager) {
+            if (target.objectId > 0 && c.locateLayout_.getItemAreaId) {
+                std::int32_t w = worldArg, obj = target.objectId;
+                void* args[]{&w, &obj};
+                Value(runtime, c.locateLayout_.getItemAreaId, mapManager, args, areaId);
+            }
+            if (areaId <= 0 && c.locateLayout_.getItemAreaIdWithPos) {
+                std::int32_t w = worldArg;
+                Vector3 p = pos;
+                void* args[]{&w, &p};
+                Value(runtime, c.locateLayout_.getItemAreaIdWithPos, mapManager, args, areaId);
+            }
+        }
+    }
+    if (areaId <= 0 && worldArg > 0) {
+        const auto foundArea = c.sceneDefaultArea_.find(worldArg);
+        if (foundArea != c.sceneDefaultArea_.end()) areaId = foundArea->second;
+    }
+    if (areaId <= 0) areaId = worldArg;
+
+    auto* pageKey = api.il2cpp_string_new("pageBigMap");
+    if (!pageKey) {
+        LogMessage(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "RarityScan locate failed: string allocation failed");
+        return;
+    }
+    Root pageKeyRoot(runtime, pageKey);
+
+    if (TryFocusOpenBigMap(runtime, c, pageKeyRoot.get(), areaId, pos, target.objectId, "immediate")) {
+        c.focusPending_ = false;
+        return;
+    }
+
+    auto* optionsType = api.il2cpp_type_get_object(api.il2cpp_class_get_type(c.locateLayout_.optionsClass));
+    Object* optionsObj{};
+    void* ctorArgs[]{optionsType};
+    if (!optionsType || !Invoke(runtime, c.locateLayout_.createInstance, nullptr, ctorArgs, optionsObj) ||
+        !optionsObj) {
+        LogMessage(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "RarityScan locate failed: could not create PageBigMapOptions");
+        return;
+    }
+    Root optionsRoot(runtime, optionsObj);
+    std::memcpy(reinterpret_cast<std::uint8_t*>(optionsRoot.get()) + c.locateLayout_.areaIdOffset,
+        &areaId, sizeof(areaId));
+
+    bool ignoreOpenCheck = false;
+    void* openArgs[]{pageKeyRoot.get(), optionsRoot.get(), nullptr, &ignoreOpenCheck};
+    Object* ignored{};
+    if (!Invoke(runtime, c.locateLayout_.uiOpen, nullptr, openArgs, ignored)) {
+        LogMessage(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "RarityScan locate failed: UIManager.Open threw exception");
+        return;
+    }
+    c.focusPending_ = true;
+    c.pendingFocusAreaId_ = areaId;
+    c.pendingFocusTargetId_ = target.objectId;
+    c.pendingFocusPos_ = pos;
+    c.focusDeadline_ = Clock::now() + std::chrono::seconds(4);
+    LogMessage(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO,
+        "RarityScan locate opened: id=" + std::to_string(target.objectId) +
+        " world=" + std::to_string(worldArg) +
+        " area=" + std::to_string(areaId) +
+        " pos=(" + PositionText(target) + ")");
+}
+
+void PollDeferredFocus(const Runtime& runtime, Context& c) {
+    if (!c.focusPending_ || !ResolveMapLocateLayout(runtime, c)) return;
+    auto* pageKey = runtime.Functions().il2cpp_string_new("pageBigMap");
+    if (!pageKey) return;
+    Root pageKeyRoot(runtime, pageKey);
+    if (TryFocusOpenBigMap(runtime, c, pageKeyRoot.get(), c.pendingFocusAreaId_,
+            c.pendingFocusPos_, c.pendingFocusTargetId_, "deferred")) {
+        c.focusPending_ = false;
+    }
+}
+
+struct FocusFrame {
+    Context* c;
+    const Runtime* runtime;
+};
+
+bool GuardedFocus(void* raw) noexcept {
+    auto& frame = *static_cast<FocusFrame*>(raw);
+    __try {
+        PollDeferredFocus(*frame.runtime, *frame.c);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        frame.c->focusPending_ = false;
+        return false;
+    }
+}
+
+CabbirdStatusV1 CABBIRD_CALL FocusWork(void* user, const CabbirdIl2CppApiV1* api) noexcept {
+    try {
+        auto* c = static_cast<Context*>(user);
+        if (!api || api->struct_size < sizeof(*api) || api->api_version != 1)
+            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        if (!c) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
+        const Runtime runtime(*api);
+        FocusFrame frame{c, &runtime};
+        return GuardedFocus(&frame) ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
+    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+}
+
+struct LocateFrame {
+    Context* c;
+    const Runtime* runtime;
+    const Target* target;
+};
+
+bool GuardedLocate(void* raw) noexcept {
+    auto& frame = *static_cast<LocateFrame*>(raw);
+    __try {
+        LocateTargetOnMap(*frame.runtime, *frame.c, *frame.target);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (frame.c->core && frame.c->core->log) {
+            frame.c->core->log(frame.c->core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
+                StringView("RarityScan: locate faulted in game runtime"));
+        }
+        return false;
+    }
+}
+
+struct LocateWorkState {
+    Context* c;
+    const Target* target;
+};
+
+CabbirdStatusV1 CABBIRD_CALL LocateWork(void* user, const CabbirdIl2CppApiV1* api) noexcept {
+    try {
+        auto& work = *static_cast<LocateWorkState*>(user);
+        if (!api || api->struct_size < sizeof(*api) || api->api_version != 1)
+            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        if (!work.c || !work.target) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
+        const Runtime runtime(*api);
+        LocateFrame frame{work.c, &runtime, work.target};
+        return GuardedLocate(&frame) ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
+    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+}
+
 // ---------------------------------------------------------------------------
 // UI & Overlay
 // ---------------------------------------------------------------------------
@@ -2403,11 +2709,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             &localSettings.currentMapOnly);
         c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.show_markers", "Show rare pet markers on screen")),
             &localSettings.showMarkers);
+        c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.allow_teleport", "Allow direct teleport")),
+            &localSettings.allowTeleport);
 
         if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("action.scan", "Scan")), 0, 0, !busy && !c.faulted.load()))
             c.command.store(Command::Scan);
 
-        if (model && model->petTotal) {
+        if (model && model->petTotal && (localSettings.allowTeleport || model->sweeping)) {
             const bool sweeping = model->sweeping;
             const auto sweepLabel = sweeping
                 ? c.text.Text("action.sweep_stop", "Stop sweep")
@@ -2582,12 +2890,24 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                                 ? areaIt->second : std::to_string(target.worldId));
                         }
                         c.ui->table_next_column(c.ui->user);
-                        const std::string label = std::string(c.text.Text("action.teleport", "Teleport")) +
-                            "##tp_" + std::to_string(target.worldId) + "_" + std::to_string(target.objectId) +
+                        const bool hasCoords = target.position[0] != 0.0 || target.position[1] != 0.0 ||
+                            target.position[2] != 0.0;
+                        const std::string locateLabel = std::string(c.text.Text("action.locate", "Locate")) +
+                            "##loc_" + std::to_string(target.worldId) + "_" + std::to_string(target.objectId) +
                             "_" + std::to_string(index);
-                        if (c.ui->button_enabled(c.ui->user, StringView(label), 0, 0, here)) {
-                            c.manualKey.store(PackTargetKey(target.worldId, target.objectId));
-                            c.manualRequested.store(true);
+                        if (c.ui->button_enabled(c.ui->user, StringView(locateLabel), 0, 0, hasCoords && !c.faulted.load())) {
+                            c.locateKey.store(PackTargetKey(target.worldId, target.objectId));
+                            c.locateRequested.store(true);
+                        }
+                        if (localSettings.allowTeleport) {
+                            if (c.ui->same_line) c.ui->same_line(c.ui->user, 0.0f, 4.0f);
+                            const std::string tpLabel = std::string(c.text.Text("action.teleport", "Teleport")) +
+                                "##tp_" + std::to_string(target.worldId) + "_" + std::to_string(target.objectId) +
+                                "_" + std::to_string(index);
+                            if (c.ui->button_enabled(c.ui->user, StringView(tpLabel), 0, 0, here)) {
+                                c.manualKey.store(PackTargetKey(target.worldId, target.objectId));
+                                c.manualRequested.store(true);
+                            }
                         }
                     }
                     c.ui->end_table(c.ui->user);
@@ -2728,6 +3048,9 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.command.store(Command::None);
         c.manualRequested.store(false);
         c.manualPending_ = false;
+        c.locateRequested.store(false);
+        c.locatePending_ = false;
+        c.focusPending_ = false;
         c.verifyPending_ = false;
         c.exportRequested.store(false);
         c.sweep_ = Sweep::Idle;
@@ -2833,6 +3156,46 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 c.pendingExportWrite = SerializeKnownJson(c);
             }
             ScheduleFileWrites(c);
+        }
+
+        if (c.locateRequested.exchange(false)) {
+            c.pendingLocateKey_ = c.locateKey.exchange(0);
+            c.locatePending_ = true;
+        }
+
+        if (c.locatePending_) {
+            c.locatePending_ = false;
+            const Target* selected = nullptr;
+            for (const auto& item : c.targets_) {
+                if (PackTargetKey(item.worldId, item.objectId) == c.pendingLocateKey_) {
+                    selected = &item;
+                    break;
+                }
+            }
+            if (!selected) {
+                const std::int32_t worldId = static_cast<std::int32_t>(c.pendingLocateKey_ >> 32u);
+                const std::int32_t objectId = static_cast<std::int32_t>(c.pendingLocateKey_ & 0xffffffffu);
+                const auto it = c.known_.find(std::make_pair(worldId, objectId));
+                if (it != c.known_.end()) selected = &it->second;
+            }
+            if (!selected) {
+                LogMessage(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "RarityScan locate failed: target not found");
+            } else {
+                c.highlightedKey.store(PackTargetKey(selected->worldId, selected->objectId));
+                c.hasOverlayTargets.store(true);
+                LocateWorkState work{&c, selected};
+                static_cast<void>(c.il2cpp->with_runtime(c.il2cpp->user, LocateWork, &work));
+            }
+        }
+
+        if (c.focusPending_) {
+            if (Clock::now() >= c.focusDeadline_) {
+                c.focusPending_ = false;
+                LogMessage(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
+                    "RarityScan locate focus timed out (area=" + std::to_string(c.pendingFocusAreaId_) + ")");
+            } else {
+                static_cast<void>(c.il2cpp->with_runtime(c.il2cpp->user, FocusWork, &c));
+            }
         }
 
         if (c.manualRequested.exchange(false)) {

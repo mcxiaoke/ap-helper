@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$BuildDirectory = '.build\windows-vs2022',
-    [string]$Version = '1.0.0',
+    [string]$Version = '1.2.1',
     [string]$OutputDirectory = '.build\release',
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo', 'MinSizeRel')]
     [string]$Configuration = 'RelWithDebInfo',
