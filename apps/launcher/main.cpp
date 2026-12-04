@@ -183,7 +183,7 @@ struct LauncherSnapshot final {
     std::string runtime_version;
     std::string runtime_message;
     std::uint32_t toggle_key{VK_INSERT};
-    std::string theme{"paper"};
+    std::string theme{"windows"};
     std::string language{"auto"};
     cabbird::launcher::LauncherThemeArtwork artwork;
     unitymem::CabbirdUiCustomColors custom_colors;
@@ -2718,14 +2718,15 @@ void DrawAppearanceSettings(const LauncherActions& actions, const LauncherSnapsh
         Text(translator, cabbird::MessageId::SettingsPaletteAurora),
         Text(translator, cabbird::MessageId::SettingsPaletteEmber),
         Text(translator, cabbird::MessageId::SettingsPalettePaper),
+        Text(translator, cabbird::MessageId::SettingsPaletteWindows),
         "CabbirdHub",
         Text(translator, cabbird::MessageId::SettingsPaletteCustom)};
-    constexpr std::array<std::string_view, 6> themes{"moss", "aurora", "ember", "paper", "cabbirdhub", "custom"};
+    constexpr std::array<std::string_view, 7> themes{"moss", "aurora", "ember", "paper", "windows", "cabbirdhub", "custom"};
     const auto found = std::ranges::find(themes, snapshot.theme);
-    int selected = found == themes.end() ? 3 : static_cast<int>(found - themes.begin());
+    int selected = found == themes.end() ? 4 : static_cast<int>(found - themes.begin());
     cabbird::glass::SegmentedOptions options;
     options.height = 46.0f; options.padding_x = 20.0f; options.scale = g_launcher_dpi_scale;
-    if (snapshot.busy) options.disabled_mask = 0x3f;
+    if (snapshot.busy) options.disabled_mask = 0x7f;
     if (cabbird::glass::SegmentedControl("launcher-theme", labels, selected, options))
         actions.set_theme(std::string(themes[static_cast<std::size_t>(selected)]));
     if (snapshot.theme == "custom") {

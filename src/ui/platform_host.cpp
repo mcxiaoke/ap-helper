@@ -1262,6 +1262,14 @@ public:
                     Offset(management_window_origin, management_window_size.x, management_window_size.y),
                     ImGui::GetColorU32(ThemeColor(cabbird::CabbirdUiSurfaceColor())),
                     ImGui::GetStyle().WindowRounding);
+                if (cabbird::CabbirdUiFlatStyle()) {
+                    ImGui::GetWindowDrawList()->AddRect(
+                        Offset(management_window_origin, 0.5f, 0.5f),
+                        Offset(management_window_origin,
+                            management_window_size.x - 0.5f, management_window_size.y - 0.5f),
+                        ImGui::GetColorU32(ThemeColor(cabbird::CabbirdUiTheme().border)),
+                        ImGui::GetStyle().WindowRounding, 0, 1.0f);
+                }
                 DrawThemeImages(management_window_origin, management_window_size, false);
                 if (!ManagementShellCollapsed()) DrawThemeImages(management_window_origin, management_window_size, true);
                 management_shell_locked_ = cabbird::HostUiCurrentWindowLocked();
@@ -2514,7 +2522,7 @@ private:
     // light glass; the raw accent of light palettes is too pale for a label.
     static ImVec4 AccentInk() noexcept {
         const auto& theme = cabbird::CabbirdUiTheme();
-        const float mix = cabbird::glass::DarkAppearance() ? 0.0f : 0.45f;
+        const float mix = (cabbird::glass::DarkAppearance() || cabbird::CabbirdUiFlatStyle()) ? 0.0f : 0.45f;
         return ImVec4(theme.accent.red + (theme.text.red - theme.accent.red) * mix,
             theme.accent.green + (theme.text.green - theme.accent.green) * mix,
             theme.accent.blue + (theme.text.blue - theme.accent.blue) * mix, 1.0f);
@@ -2534,6 +2542,7 @@ private:
     static constexpr float kTabBarRounding = 0.36f;
 
     static float CapsuleRounding(const ImVec2 size) noexcept {
+        if (cabbird::CabbirdUiFlatStyle()) return ImGui::GetStyle().FrameRounding;
         return (size.y > 0.0f ? size.y : ImGui::GetFrameHeight()) * kTabBarRounding;
     }
 
@@ -2625,8 +2634,10 @@ private:
 
     [[nodiscard]] bool PrimaryButton(const char* label, ImVec2 size = {}) const {
         const auto& theme = cabbird::CabbirdUiTheme();
+        const bool flat = cabbird::CabbirdUiFlatStyle();
         ImGui::PushStyleColor(ImGuiCol_Button, AccentColor());
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, AccentColor());
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+            flat ? ThemeColor(theme.accent_hovered) : AccentColor());
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ThemeColor(theme.accent_active));
         ImGui::PushStyleColor(ImGuiCol_Text, ThemeColor(theme.inverse_text));
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, CapsuleRounding(size));
@@ -2638,8 +2649,11 @@ private:
 
     [[nodiscard]] bool DestructiveButton(const char* label, ImVec2 size = {}) const {
         const auto& theme = cabbird::CabbirdUiTheme();
-        ImGui::PushStyleColor(ImGuiCol_Button, ThemeColorWithAlpha(theme.danger, 0.86f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ThemeColorWithAlpha(theme.danger, 0.86f));
+        const bool flat = cabbird::CabbirdUiFlatStyle();
+        ImGui::PushStyleColor(ImGuiCol_Button,
+            flat ? ThemeColor(theme.danger) : ThemeColorWithAlpha(theme.danger, 0.86f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+            flat ? ThemeColorWithAlpha(theme.danger, 0.90f) : ThemeColorWithAlpha(theme.danger, 0.86f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ThemeColorWithAlpha(theme.danger, 0.70f));
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, CapsuleRounding(size));
@@ -2702,12 +2716,17 @@ private:
         const ShellGlyph glyph, const bool primary = false, const bool enabled = true,
         const ImVec2 size = {}) const {
         const auto& theme = cabbird::CabbirdUiTheme();
+        const bool flat = cabbird::CabbirdUiFlatStyle();
         const std::string text = std::string(ShellGlyphText(glyph)) + "  " + label;
         ImGui::PushID(id);
-        ImGui::PushStyleColor(ImGuiCol_Button, primary ? AccentColor() : InkColor(0.085f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, primary ? AccentColor() : InkColor(0.085f));
+        ImGui::PushStyleColor(ImGuiCol_Button,
+            primary ? AccentColor() : (flat ? ThemeColor(theme.button) : InkColor(0.085f)));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+            primary ? (flat ? ThemeColor(theme.accent_hovered) : AccentColor())
+                    : (flat ? ThemeColor(theme.button_hovered) : InkColor(0.085f)));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-            primary ? ThemeColor(theme.accent_active) : InkColor(0.14f));
+            primary ? ThemeColor(theme.accent_active)
+                    : (flat ? ThemeColor(theme.button_active) : InkColor(0.14f)));
         ImGui::PushStyleColor(ImGuiCol_Text,
             primary ? ThemeColor(theme.inverse_text) : ThemeColor(theme.text));
         const ImVec2 button_size = size.x > 0.0f ? size : ImVec2(0.0f, Scaled(30.0f));
@@ -3172,9 +3191,11 @@ private:
         if (!ManagementShellGloballyCollapsed()) {
             const ImVec2 controls = Offset(
                 origin, size.x - Scaled(kPlatformHeaderActionColumnWidth), Scaled(11.0f));
-            DrawGlass(list, Offset(controls, -Scaled(4.0f), -Scaled(4.0f)),
-                Offset(controls, Scaled(102.0f), Scaled(34.0f)),
-                cabbird::glass::Variant::Regular, 12.0f);
+            if (!cabbird::CabbirdUiFlatStyle()) {
+                DrawGlass(list, Offset(controls, -Scaled(4.0f), -Scaled(4.0f)),
+                    Offset(controls, Scaled(102.0f), Scaled(34.0f)),
+                    cabbird::glass::Variant::Regular, 12.0f);
+            }
             ImGui::SetCursorScreenPos(controls);
             DrawShellWindowControls();
         }
@@ -3642,7 +3663,8 @@ private:
             Filter::All, Filter::Favorites, Filter::Running, Filter::Disabled, Filter::Issues};
         if (compact_control) {
             ImGui::SetNextItemWidth(Scaled(100.0f));
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, Scaled(11.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,
+                cabbird::CabbirdUiFlatStyle() ? ImGui::GetStyle().FrameRounding : Scaled(11.0f));
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                 ImVec2(ImGui::GetStyle().FramePadding.x, FieldPaddingY()));
             const bool filter_open =
@@ -3694,7 +3716,8 @@ private:
     void DrawPluginSortControl() {
         auto& state = model_.State();
         ImGui::SetNextItemWidth(Scaled(IsCompact() ? 86.0f : 112.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, Scaled(11.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,
+            cabbird::CabbirdUiFlatStyle() ? ImGui::GetStyle().FrameRounding : Scaled(11.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
             ImVec2(ImGui::GetStyle().FramePadding.x, FieldPaddingY()));
         const bool sort_open = cabbird::glass::BeginCombo("##plugin-sort", SortLabel(state.plugin_sort));
@@ -5457,11 +5480,13 @@ private:
             return Text(cabbird::MessageId::SettingsPaletteEmber);
         case cabbird::CabbirdUiPalette::Paper:
             return Text(cabbird::MessageId::SettingsPalettePaper);
+        case cabbird::CabbirdUiPalette::Windows:
+            return Text(cabbird::MessageId::SettingsPaletteWindows);
         case cabbird::CabbirdUiPalette::CabbirdHub: return "CabbirdHub";
         case cabbird::CabbirdUiPalette::Custom:
             return Text(cabbird::MessageId::SettingsPaletteCustom);
         }
-        return "CabbirdHub";
+        return Text(cabbird::MessageId::SettingsPaletteWindows);
     }
 
     [[nodiscard]] const char* MinimumLogLevelLabel(
@@ -5736,18 +5761,20 @@ private:
                 }, Text(cabbird::MessageId::SettingsRestartRequired));
             row("interface.palette", Text(cabbird::MessageId::SettingsPalette),
                 Text(cabbird::MessageId::SettingsPaletteHint),
-                "palette theme color moss aurora ember paper cabbirdhub custom", [&] {
+                "palette theme color moss aurora ember paper windows cabbirdhub custom", [&] {
                     if (cabbird::glass::BeginCombo("##value", PaletteLabel(values.interface_palette))) {
-                        constexpr std::array<cabbird::CabbirdUiPalette, 6> options{
+                        constexpr std::array<cabbird::CabbirdUiPalette, 7> options{
                             cabbird::CabbirdUiPalette::Moss,
                             cabbird::CabbirdUiPalette::Aurora,
                             cabbird::CabbirdUiPalette::Ember,
                             cabbird::CabbirdUiPalette::Paper,
+                            cabbird::CabbirdUiPalette::Windows,
                             cabbird::CabbirdUiPalette::CabbirdHub,
                             cabbird::CabbirdUiPalette::Custom};
-                        constexpr std::array<std::string_view, 6> ids{
+                        constexpr std::array<std::string_view, 7> ids{
                             "palette-moss", "palette-aurora", "palette-ember",
-                            "palette-paper", "palette-cabbirdhub", "palette-custom"};
+                            "palette-paper", "palette-windows", "palette-cabbirdhub",
+                            "palette-custom"};
                         for (std::size_t index = 0; index < options.size(); ++index) {
                             const std::string option = cabbird::StableDisplayLabel(
                                 PaletteLabel(options[index]), ids[index]);
@@ -6389,12 +6416,15 @@ private:
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, CapsuleRounding(button_size));
         const auto notice_button = [&](const std::string& label, const bool primary) {
             const auto& theme = cabbird::CabbirdUiTheme();
+            const bool flat = cabbird::CabbirdUiFlatStyle();
             ImGui::PushStyleColor(ImGuiCol_Button,
-                primary ? AccentColor() : ImVec4(0.0f, 0.0f, 0.0f, 0.07f));
+                primary ? AccentColor() : (flat ? ThemeColor(theme.button) : ImVec4(0.0f, 0.0f, 0.0f, 0.07f)));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                primary ? AccentColor() : ImVec4(0.0f, 0.0f, 0.0f, 0.12f));
+                primary ? (flat ? ThemeColor(theme.accent_hovered) : AccentColor())
+                        : (flat ? ThemeColor(theme.button_hovered) : ImVec4(0.0f, 0.0f, 0.0f, 0.12f)));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                primary ? ThemeColor(theme.accent_active) : ImVec4(0.0f, 0.0f, 0.0f, 0.18f));
+                primary ? ThemeColor(theme.accent_active)
+                        : (flat ? ThemeColor(theme.button_active) : ImVec4(0.0f, 0.0f, 0.0f, 0.18f)));
             ImGui::PushStyleColor(ImGuiCol_Text, kClear);
             const bool pressed = ImGui::Button(label.c_str(), button_size);
             ImGui::PopStyleColor(4);
@@ -7919,7 +7949,7 @@ private:
     std::jthread catalog_worker_;
     mutable std::mutex theme_mutex_;
     std::condition_variable_any theme_changed_;
-    cabbird::CabbirdUiPalette theme_requested_palette_{cabbird::CabbirdUiPalette::Paper};
+    cabbird::CabbirdUiPalette theme_requested_palette_{cabbird::CabbirdUiPalette::Windows};
     bool theme_reload_{true};
     bool theme_pick_request_{};
     bool theme_picker_running_{};

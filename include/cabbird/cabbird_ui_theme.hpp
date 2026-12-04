@@ -18,6 +18,7 @@ enum class CabbirdUiPalette : std::uint8_t {
     Aurora,
     Ember,
     Paper,
+    Windows,
     CabbirdHub,
     Custom,
 };
@@ -94,6 +95,7 @@ void SetCabbirdUiSurfaceAlpha(float alpha) noexcept;
 [[nodiscard]] float GetCabbirdUiSurfaceAlpha() noexcept;
 [[nodiscard]] CabbirdUiColor CabbirdUiSurfaceColor() noexcept;
 [[nodiscard]] const CabbirdUiThemeColors& CabbirdUiTheme() noexcept;
+[[nodiscard]] bool CabbirdUiFlatStyle() noexcept;
 [[nodiscard]] CabbirdUiPalette ParseCabbirdUiPalette(std::string_view value) noexcept;
 [[nodiscard]] std::string_view ToString(CabbirdUiPalette palette) noexcept;
 

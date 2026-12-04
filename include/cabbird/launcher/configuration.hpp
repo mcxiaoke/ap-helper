@@ -55,7 +55,7 @@ struct LauncherUpdateConfiguration final {
 struct LauncherConfiguration final {
     AzurPromiliaClient selected_client{AzurPromiliaClient::MainlandChina};
     // Launcher appearance is independent of the in-game platform settings.
-    std::string theme{"paper"};
+    std::string theme{"windows"};
     // Empty preserves the runtime ini language when upgrading an older launcher.
     std::string language;
     LauncherThemeArtwork artwork;

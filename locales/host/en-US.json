@@ -261,6 +261,7 @@
     "settings.palette.aurora": "Aurora",
     "settings.palette.ember": "Ember",
     "settings.palette.paper": "Paper",
+    "settings.palette.windows": "Windows Light",
     "settings.palette.custom": "Custom",
     "settings.interface.custom_accent": "Accent color",
     "settings.interface.custom_accent_hint": "Highlights, selections, and active controls.",

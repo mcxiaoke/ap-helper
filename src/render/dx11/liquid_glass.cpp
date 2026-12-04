@@ -603,10 +603,28 @@ void DrawFallback(ImDrawList* list, const ImVec2 min, const ImVec2 max,
     const SurfaceOptions& options, const Look& look) noexcept {
     const float alpha = ImGui::GetStyle().Alpha;
     const float scale = options.scale;
-    const float rounding = (std::min)(options.rounding * 1.0f,
-        (std::min)(max.x - min.x, max.y - min.y) * 0.5f);
+    const bool flat = cabbird::CabbirdUiFlatStyle();
+    const float rounding = flat
+        ? (std::min)(options.variant == Variant::Material ? 4.0f * scale : 6.0f * scale,
+              (std::min)(max.x - min.x, max.y - min.y) * 0.5f)
+        : (std::min)(options.rounding * 1.0f,
+              (std::min)(max.x - min.x, max.y - min.y) * 0.5f);
     if (!options.clip) list->PushClipRect(ImVec2(-16384.0f, -16384.0f),
         ImVec2(16384.0f, 16384.0f), false);
+    if (flat) {
+        const auto& theme = cabbird::CabbirdUiTheme();
+        ImVec4 surface_color = options.variant == Variant::Material
+            ? ToVec4(theme.child_background)
+            : ToVec4(theme.window_background);
+        if (options.tint.w > 0.0f) {
+            surface_color = ImVec4(options.tint.x, options.tint.y, options.tint.z, 1.0f);
+        }
+        list->AddRectFilled(min, max, Color(surface_color, alpha), rounding);
+        list->AddRect(ImVec2(min.x + 0.5f, min.y + 0.5f), ImVec2(max.x - 0.5f, max.y - 0.5f),
+            Color(ToVec4(theme.border), alpha), rounding, 0, 1.0f);
+        if (!options.clip) list->PopClipRect();
+        return;
+    }
     if (look.shadow_alpha > 0.0f) {
         constexpr int kLayers = 5;
         for (int layer = 0; layer < kLayers; ++layer) {
@@ -712,7 +730,9 @@ void ShutdownRenderer() noexcept {
 
 bool RendererAvailable() noexcept { return g_renderer != nullptr; }
 
-bool Active() noexcept { return RendererAvailable() && !g_reduce_transparency; }
+bool Active() noexcept {
+    return RendererAvailable() && !g_reduce_transparency && !cabbird::CabbirdUiFlatStyle();
+}
 
 void SetReduceTransparency(const bool enabled) noexcept { g_reduce_transparency = enabled; }
 
@@ -1208,6 +1228,19 @@ void DrawThumb(ImDrawList* list, const ImVec2 min, const ImVec2 max, const float
         DrawSurface(list, min, max, options);
         return;
     }
+    if (cabbird::CabbirdUiFlatStyle()) {
+        const float flat_rounding = (std::min)(4.0f * scale, rounding);
+        const ImVec4 fill = accent
+            ? ImVec4(theme.accent.red, theme.accent.green, theme.accent.blue, 0.14f)
+            : ToVec4(theme.child_background);
+        const ImVec4 border = accent
+            ? ImVec4(theme.accent.red, theme.accent.green, theme.accent.blue, 0.55f)
+            : ToVec4(theme.border);
+        list->AddRectFilled(min, max, ImGui::GetColorU32(fill), flat_rounding);
+        list->AddRect(ImVec2(min.x + 0.5f, min.y + 0.5f), ImVec2(max.x - 0.5f, max.y - 0.5f),
+            ImGui::GetColorU32(border), flat_rounding, 0, 1.0f);
+        return;
+    }
     const ImVec4 fill = accent
         ? ImVec4(theme.accent.red, theme.accent.green, theme.accent.blue,
               g_reduce_transparency ? 0.34f : 0.26f)
@@ -1255,10 +1288,29 @@ void DrawSwitch(ImDrawList* list, const ImVec2 min, const ImVec2 max, const floa
     if (list == nullptr) return;
     const auto& theme = cabbird::CabbirdUiTheme();
     const bool dark = DarkAppearance();
+    const bool flat = cabbird::CabbirdUiFlatStyle();
     const float height = max.y - min.y;
     const float width = max.x - min.x;
     const float radius = height * 0.5f;
     const ImVec4 accent = ControlAccent();
+    if (flat) {
+        const ImVec4 off_fill = hovered ? ToVec4(theme.button) : ToVec4(theme.toggle_off);
+        const ImVec4 off_border = hovered ? ToVec4(theme.text_muted) : ToVec4(theme.toggle_off_border);
+        const ImVec4 on_fill(accent.x, accent.y, accent.z, 1.0f);
+        const ImVec4 track = Mix(off_fill, on_fill, on);
+        const ImVec4 track_border = Mix(off_border, on_fill, on);
+        list->AddRectFilled(min, max, ImGui::GetColorU32(track), radius);
+        list->AddRect(ImVec2(min.x + 0.5f, min.y + 0.5f), ImVec2(max.x - 0.5f, max.y - 0.5f),
+            ImGui::GetColorU32(track_border), radius, 0, 1.0f);
+        const float inset = (std::max)(3.0f, std::round(height * 0.16f));
+        const float knob_radius = radius - inset;
+        const float travel = width - inset * 2.0f - knob_radius * 2.0f;
+        const float knob_left = min.x + inset + travel * on;
+        const ImVec2 knob_center(knob_left + knob_radius, min.y + radius);
+        const ImVec4 knob = Mix(ToVec4(theme.text_muted), ToVec4(theme.toggle_on_knob), on);
+        list->AddCircleFilled(knob_center, knob_radius, ImGui::GetColorU32(knob));
+        return;
+    }
     const ImVec4 off = dark ? ImVec4(1.0f, 1.0f, 1.0f, hovered ? 0.22f : 0.17f)
                             : ImVec4(0.47f, 0.47f, 0.50f, hovered ? 0.30f : 0.24f);
     const ImVec4 track = Mix(off, ImVec4(accent.x, accent.y, accent.z, 1.0f), on);
@@ -1371,7 +1423,16 @@ bool SegmentedControl(const char* id, const std::span<const char* const> labels,
     const float width = SegmentedControlWidth(labels, options);
     ImDrawList* const list = window->DrawList;
     const bool dark = DarkAppearance();
-    if (options.glass_track) {
+    const bool flat = cabbird::CabbirdUiFlatStyle();
+    if (flat) {
+        const auto& theme = cabbird::CabbirdUiTheme();
+        const float track_rounding = (std::min)(4.0f * scale, height * 0.5f);
+        list->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height),
+            ImGui::GetColorU32(ToVec4(theme.navigation_background)), track_rounding);
+        list->AddRect(ImVec2(origin.x + 0.5f, origin.y + 0.5f),
+            ImVec2(origin.x + width - 0.5f, origin.y + height - 0.5f),
+            ImGui::GetColorU32(ToVec4(theme.border)), track_rounding, 0, 1.0f);
+    } else if (options.glass_track) {
         SurfaceOptions track;
         track.variant = Variant::Regular;
         track.rounding = height * kSegmentRounding;
@@ -1408,9 +1469,10 @@ bool SegmentedControl(const char* id, const std::span<const char* const> labels,
         const ImRect target(ImVec2(starts[current_index], origin.y + inset),
             ImVec2(starts[current_index] + widths[current_index], origin.y + height - inset));
         ImRect thumb = AnimateThumb(base, target, origin);
-        const float grow = press * 2.0f * scale;
-        thumb.Expand(ImVec2(grow * 1.5f, grow));
-        DrawThumb(list, thumb.Min, thumb.Max, indicator_rounding + grow, scale, true);
+        const float grow = flat ? 0.0f : press * 2.0f * scale;
+        if (!flat) thumb.Expand(ImVec2(grow * 1.5f, grow));
+        DrawThumb(list, thumb.Min, thumb.Max,
+            flat ? 3.0f * scale : indicator_rounding + grow, scale, true);
     }
     bool changed = false;
     const ImVec2 cursor = ImGui::GetCursorPos();
@@ -1453,7 +1515,21 @@ namespace {
 constexpr int kTabBarStyleColors = 6;
 constexpr int kTabBarStyleVars = 4;
 
-void PushTabBarStyle() noexcept {
+void PushTabBarStyle(const bool flat, const float scale) noexcept {
+    if (flat) {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        ImGui::PushStyleColor(ImGuiCol_Tab, style.Colors[ImGuiCol_Tab]);
+        ImGui::PushStyleColor(ImGuiCol_TabHovered, style.Colors[ImGuiCol_TabHovered]);
+        ImGui::PushStyleColor(ImGuiCol_TabSelected, style.Colors[ImGuiCol_TabSelected]);
+        ImGui::PushStyleColor(ImGuiCol_TabSelectedOverline, style.Colors[ImGuiCol_TabSelectedOverline]);
+        ImGui::PushStyleColor(ImGuiCol_TabDimmed, style.Colors[ImGuiCol_TabDimmed]);
+        ImGui::PushStyleColor(ImGuiCol_TabDimmedSelected, style.Colors[ImGuiCol_TabDimmedSelected]);
+        ImGui::PushStyleVar(ImGuiStyleVar_TabRounding, 4.0f * scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_TabBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_TabBarBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_TabBarOverlineSize, 2.0f);
+        return;
+    }
     const ImVec4 clear(0.0f, 0.0f, 0.0f, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_Tab, clear);
     ImGui::PushStyleColor(ImGuiCol_TabHovered, clear);
@@ -1484,41 +1560,44 @@ bool BeginTabBar(const char* id, const ImGuiTabBarFlags flags) noexcept {
     ImGuiWindow* const window = ImGui::GetCurrentWindow();
     if (window == nullptr || window->SkipItems) return false;
     const float scale = CurrentScale();
-    const float inset = 3.0f * scale;
-    // The bar sits inside a glass capsule as wide as its tabs were last frame;
-    // the first frame of a new bar has no width yet and simply skips the track.
-    ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + inset, ImGui::GetCursorPosY() + inset));
-    const ImGuiID bar_id = window->GetID(id);
-    const ImGuiTabBar* const previous = GImGui->TabBars.GetByKey(bar_id);
-    const ImVec2 origin = window->DC.CursorPos;
-    const float height = ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.y * 2.0f;
-    if (previous != nullptr && previous->WidthAllTabs > 0.0f) {
-        const float available = window->WorkRect.Max.x - origin.x;
-        const float width = (std::min)(previous->WidthAllTabs, available);
-        // Plugin windows have their own glass body, so the track refracts that.
-        CaptureBackdrop(window->DrawList);
-        SurfaceOptions track;
-        track.variant = Variant::Regular;
-        track.rounding = (height + inset * 2.0f) * kSegmentRounding;
-        track.scale = scale;
-        track.shadow = false;
-        if (g_palette_tint) track.tint_strength = DarkAppearance() ? 0.30f : 0.20f;
-        DrawSurface(window->DrawList, ImVec2(origin.x - inset, origin.y - inset),
-            ImVec2(origin.x + width + inset, origin.y + height + inset), track);
-        for (const ImGuiTabItem& tab : previous->Tabs) {
-            if (tab.ID != previous->SelectedTabId || tab.Width <= 0.0f) continue;
-            const float left = origin.x + tab.Offset - previous->ScrollingAnim;
-            const ImRect target(ImVec2(left, origin.y), ImVec2(left + tab.Width, origin.y + height));
-            const ImRect thumb = AnimateThumb(bar_id ^ 0x7f4a7c15U, target, origin);
-            window->DrawList->PushClipRect(ImVec2(origin.x - inset, origin.y - inset),
-                ImVec2(origin.x + width + inset, origin.y + height + inset), true);
-            DrawThumb(window->DrawList, thumb.Min, thumb.Max, height * kSegmentRounding,
-                scale, true);
-            window->DrawList->PopClipRect();
-            break;
+    const bool flat = cabbird::CabbirdUiFlatStyle();
+    if (!flat) {
+        const float inset = 3.0f * scale;
+        // The bar sits inside a glass capsule as wide as its tabs were last frame;
+        // the first frame of a new bar has no width yet and simply skips the track.
+        ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + inset, ImGui::GetCursorPosY() + inset));
+        const ImGuiID bar_id = window->GetID(id);
+        const ImGuiTabBar* const previous = GImGui->TabBars.GetByKey(bar_id);
+        const ImVec2 origin = window->DC.CursorPos;
+        const float height = ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.y * 2.0f;
+        if (previous != nullptr && previous->WidthAllTabs > 0.0f) {
+            const float available = window->WorkRect.Max.x - origin.x;
+            const float width = (std::min)(previous->WidthAllTabs, available);
+            // Plugin windows have their own glass body, so the track refracts that.
+            CaptureBackdrop(window->DrawList);
+            SurfaceOptions track;
+            track.variant = Variant::Regular;
+            track.rounding = (height + inset * 2.0f) * kSegmentRounding;
+            track.scale = scale;
+            track.shadow = false;
+            if (g_palette_tint) track.tint_strength = DarkAppearance() ? 0.30f : 0.20f;
+            DrawSurface(window->DrawList, ImVec2(origin.x - inset, origin.y - inset),
+                ImVec2(origin.x + width + inset, origin.y + height + inset), track);
+            for (const ImGuiTabItem& tab : previous->Tabs) {
+                if (tab.ID != previous->SelectedTabId || tab.Width <= 0.0f) continue;
+                const float left = origin.x + tab.Offset - previous->ScrollingAnim;
+                const ImRect target(ImVec2(left, origin.y), ImVec2(left + tab.Width, origin.y + height));
+                const ImRect thumb = AnimateThumb(bar_id ^ 0x7f4a7c15U, target, origin);
+                window->DrawList->PushClipRect(ImVec2(origin.x - inset, origin.y - inset),
+                    ImVec2(origin.x + width + inset, origin.y + height + inset), true);
+                DrawThumb(window->DrawList, thumb.Min, thumb.Max, height * kSegmentRounding,
+                    scale, true);
+                window->DrawList->PopClipRect();
+                break;
+            }
         }
     }
-    PushTabBarStyle();
+    PushTabBarStyle(flat, scale);
     if (!ImGui::BeginTabBar(id, flags)) {
         PopTabBarStyle();
         return false;
@@ -1628,6 +1707,7 @@ bool SliderScalar(const char* label, const ImGuiDataType data_type, void* value,
     ImDrawList* const list = window->DrawList;
     const auto& theme = cabbird::CabbirdUiTheme();
     const bool dark = DarkAppearance();
+    const bool flat = cabbird::CabbirdUiFlatStyle();
     const bool active = context.ActiveId == id;
     ImGui::RenderNavCursor(frame, id);
     const float center_y = frame.GetCenter().y;
@@ -1635,34 +1715,43 @@ bool SliderScalar(const char* label, const ImGuiDataType data_type, void* value,
     const float knob_x = grab.Max.x > grab.Min.x ? grab.GetCenter().x : track.Min.x + knob * 0.5f;
     const ImVec2 rail_min(track.Min.x + knob * 0.5f - rail * 0.5f, center_y - rail * 0.5f);
     const ImVec2 rail_max(track.Max.x - knob * 0.5f + rail * 0.5f, center_y + rail * 0.5f);
-    list->AddRectFilled(rail_min, rail_max, ImGui::GetColorU32(dark
-        ? ImVec4(1.0f, 1.0f, 1.0f, 0.18f) : ImVec4(0.47f, 0.47f, 0.50f, 0.26f)), rail * 0.5f);
-    static_cast<void>(theme);
+    list->AddRectFilled(rail_min, rail_max, ImGui::GetColorU32(flat
+        ? ToVec4(theme.border)
+        : dark ? ImVec4(1.0f, 1.0f, 1.0f, 0.18f) : ImVec4(0.47f, 0.47f, 0.50f, 0.26f)), rail * 0.5f);
     list->AddRectFilled(rail_min, ImVec2(knob_x, rail_max.y),
         ImGui::GetColorU32(ControlAccent()), rail * 0.5f);
-    const float press = Animate(id ^ 0x2545f491U, active ? 1.0f : 0.0f, 22.0f);
-    const ImVec2 knob_min(knob_x - knob * 0.5f, center_y - knob * 0.5f);
-    const ImVec2 knob_max(knob_x + knob * 0.5f, center_y + knob * 0.5f);
-    if (press > 0.02f && Active()) {
-        CaptureBackdrop(list, false);
-        const float grow = press * knob * 0.22f;
-        SurfaceOptions lens;
-        lens.variant = Variant::Clear;
-        lens.rounding = knob * 0.5f + grow;
-        lens.scale = scale;
-        lens.clip = false;
-        DrawSurface(list, ImVec2(knob_min.x - grow * 1.3f, knob_min.y - grow),
-            ImVec2(knob_max.x + grow * 1.3f, knob_max.y + grow), lens);
-    }
-    const float solid = Active() ? 1.0f - press : 1.0f;
-    if (solid > 0.0f) {
-        for (int layer = 0; layer < 3; ++layer) {
-            const float spread = static_cast<float>(layer) * 0.8f * scale;
-            list->AddCircleFilled(ImVec2(knob_x, center_y + scale), knob * 0.5f + spread,
-                ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.07f * solid)));
-        }
+    if (flat) {
         list->AddCircleFilled(ImVec2(knob_x, center_y), knob * 0.5f,
-            ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, solid)));
+            ImGui::GetColorU32(ToVec4(theme.child_background)));
+        list->AddCircle(ImVec2(knob_x, center_y), knob * 0.5f,
+            ImGui::GetColorU32(ToVec4(theme.border)), 0, 1.0f);
+        list->AddCircleFilled(ImVec2(knob_x, center_y), knob * (hovered || active ? 0.28f : 0.22f),
+            ImGui::GetColorU32(ControlAccent()));
+    } else {
+        const float press = Animate(id ^ 0x2545f491U, active ? 1.0f : 0.0f, 22.0f);
+        const ImVec2 knob_min(knob_x - knob * 0.5f, center_y - knob * 0.5f);
+        const ImVec2 knob_max(knob_x + knob * 0.5f, center_y + knob * 0.5f);
+        if (press > 0.02f && Active()) {
+            CaptureBackdrop(list, false);
+            const float grow = press * knob * 0.22f;
+            SurfaceOptions lens;
+            lens.variant = Variant::Clear;
+            lens.rounding = knob * 0.5f + grow;
+            lens.scale = scale;
+            lens.clip = false;
+            DrawSurface(list, ImVec2(knob_min.x - grow * 1.3f, knob_min.y - grow),
+                ImVec2(knob_max.x + grow * 1.3f, knob_max.y + grow), lens);
+        }
+        const float solid = Active() ? 1.0f - press : 1.0f;
+        if (solid > 0.0f) {
+            for (int layer = 0; layer < 3; ++layer) {
+                const float spread = static_cast<float>(layer) * 0.8f * scale;
+                list->AddCircleFilled(ImVec2(knob_x, center_y + scale), knob * 0.5f + spread,
+                    ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.07f * solid)));
+            }
+            list->AddCircleFilled(ImVec2(knob_x, center_y), knob * 0.5f,
+                ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, solid)));
+        }
     }
     const ImVec2 text_size = ImGui::CalcTextSize(text, text_end);
     ImVec4 ink = ImGui::GetStyleColorVec4(ImGuiCol_Text);

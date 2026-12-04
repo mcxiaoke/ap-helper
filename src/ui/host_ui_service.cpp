@@ -273,7 +273,9 @@ bool DrawPluginWindowChrome(
         draw_list->AddLine(
             Offset(origin, 14.0F, kPluginWindowHeaderHeight - 1.0F),
             Offset(origin, size.x - 14.0F, kPluginWindowHeaderHeight - 1.0F),
-            ToU32(ThemeColorWithAlpha(theme.text, 0.10F)));
+            ToU32(CabbirdUiFlatStyle()
+                ? ThemeColor(theme.border)
+                : ThemeColorWithAlpha(theme.text, 0.10F)));
     }
 
     const float close_x = size.x - kPluginWindowActionRightInset - kPluginWindowActionSize;

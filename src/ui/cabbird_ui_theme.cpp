@@ -106,6 +106,26 @@ constexpr CabbirdUiThemeColors kPaper{
     Color(0.600f, 0.680f, 0.800f), Color(0.960f, 0.970f, 1.000f, 0.98f),
 };
 
+// Crisp Windows-native light palette: opaque surfaces, sharp borders, no glass tint.
+constexpr CabbirdUiThemeColors kWindows{
+    Color(0.102f, 0.102f, 0.102f), Color(0.361f, 0.361f, 0.361f),
+    Color(0.953f, 0.953f, 0.953f), Color(1.000f, 1.000f, 1.000f),
+    Color(1.000f, 1.000f, 1.000f), Color(0.765f, 0.765f, 0.765f),
+    Color(1.000f, 1.000f, 1.000f), Color(0.976f, 0.976f, 0.976f),
+    Color(1.000f, 1.000f, 1.000f), Color(0.941f, 0.941f, 0.941f),
+    Color(0.898f, 0.898f, 0.898f), Color(0.839f, 0.839f, 0.839f),
+    Color(0.000f, 0.404f, 0.753f), Color(0.098f, 0.459f, 0.773f),
+    Color(0.000f, 0.322f, 0.600f), Color(0.000f, 0.404f, 0.753f, 0.14f),
+    Color(0.059f, 0.482f, 0.059f), Color(0.616f, 0.365f, 0.000f),
+    Color(0.769f, 0.169f, 0.110f), Color(0.000f, 0.404f, 0.753f),
+    Color(1.000f, 1.000f, 1.000f), Color(0.937f, 0.937f, 0.937f),
+    Color(1.000f, 1.000f, 1.000f), Color(0.953f, 0.953f, 0.953f),
+    Color(1.000f, 1.000f, 1.000f), Color(0.918f, 0.918f, 0.918f),
+    Color(1.000f, 1.000f, 1.000f), Color(0.463f, 0.463f, 0.463f),
+    Color(1.000f, 1.000f, 1.000f), Color(0.941f, 0.941f, 0.941f),
+    Color(0.765f, 0.765f, 0.765f), Color(1.000f, 1.000f, 1.000f, 1.00f),
+};
+
 // Retained dark Cabbird palette. A shared palette does not define the launcher's
 // window frame, page structure or typography; the launcher selects its own surface.
 constexpr CabbirdUiThemeColors kCabbirdHub{
@@ -180,9 +200,9 @@ CabbirdUiThemeColors BuildCustomTheme(const CabbirdUiCustomColors& colors) noexc
 
 CabbirdUiCustomColors g_custom_colors;
 CabbirdUiThemeColors g_custom_theme = BuildCustomTheme(g_custom_colors);
-std::atomic<CabbirdUiPalette> g_palette{CabbirdUiPalette::Paper};
+std::atomic<CabbirdUiPalette> g_palette{CabbirdUiPalette::Windows};
 std::atomic<float> g_surface_alpha{1.0f};
-CabbirdUiThemeColors g_surface_theme = kPaper;
+CabbirdUiThemeColors g_surface_theme = kWindows;
 std::filesystem::path g_runtime_root;
 
 const CabbirdUiThemeColors& BaseTheme() noexcept {
@@ -190,11 +210,12 @@ const CabbirdUiThemeColors& BaseTheme() noexcept {
         case CabbirdUiPalette::Aurora: return kAurora;
         case CabbirdUiPalette::Ember: return kEmber;
         case CabbirdUiPalette::Paper: return kPaper;
+        case CabbirdUiPalette::Windows: return kWindows;
         case CabbirdUiPalette::Custom: return g_custom_theme;
         case CabbirdUiPalette::Moss: return kMoss;
         case CabbirdUiPalette::CabbirdHub: return kCabbirdHub;
     }
-    return kPaper;
+    return kWindows;
 }
 
 void RefreshSurfaceTheme() noexcept {
@@ -377,6 +398,10 @@ const CabbirdUiThemeColors& CabbirdUiTheme() noexcept {
     return g_surface_theme;
 }
 
+bool CabbirdUiFlatStyle() noexcept {
+    return g_palette.load(std::memory_order_relaxed) == CabbirdUiPalette::Windows;
+}
+
 void SetCabbirdUiSurfaceAlpha(const float alpha) noexcept {
     g_surface_alpha.store(std::isfinite(alpha)
         ? std::clamp(alpha, kCabbirdUiSurfaceAlphaMinimum, 1.0f) : 1.0f,
@@ -395,14 +420,15 @@ CabbirdUiColor CabbirdUiSurfaceColor() noexcept {
 }
 
 CabbirdUiPalette ParseCabbirdUiPalette(const std::string_view value) noexcept {
-    // Unknown or removed preset names use Paper; other settings remain intact.
+    // Unknown or removed preset names use Windows; other settings remain intact.
     if (value == "moss") return CabbirdUiPalette::Moss;
     if (value == "aurora") return CabbirdUiPalette::Aurora;
     if (value == "ember") return CabbirdUiPalette::Ember;
     if (value == "paper") return CabbirdUiPalette::Paper;
+    if (value == "windows") return CabbirdUiPalette::Windows;
     if (value == "cabbirdhub") return CabbirdUiPalette::CabbirdHub;
     if (value == "custom") return CabbirdUiPalette::Custom;
-    return CabbirdUiPalette::Paper;
+    return CabbirdUiPalette::Windows;
 }
 
 std::string_view ToString(const CabbirdUiPalette palette) noexcept {
@@ -411,10 +437,11 @@ std::string_view ToString(const CabbirdUiPalette palette) noexcept {
         case CabbirdUiPalette::Aurora: return "aurora";
         case CabbirdUiPalette::Ember: return "ember";
         case CabbirdUiPalette::Paper: return "paper";
+        case CabbirdUiPalette::Windows: return "windows";
         case CabbirdUiPalette::Custom: return "custom";
         case CabbirdUiPalette::CabbirdHub: return "cabbirdhub";
     }
-    return "paper";
+    return "windows";
 }
 
 void SetCabbirdUiRuntimeRoot(std::filesystem::path root) noexcept {
@@ -445,29 +472,30 @@ void ApplyCabbirdUiStyle() noexcept {
     // own material, so ImGui's child and frame borders are off and every frame
     // is a soft neutral fill derived from the text colour instead. That keeps a
     // field legible on any palette and on any glass tint without a hard outline.
-    const bool glass = cabbird::glass::Active();
-    style.WindowRounding = 18.0f;
-    style.ChildRounding = 14.0f;
-    style.FrameRounding = 9.0f;
-    style.PopupRounding = 14.0f;
-    style.ScrollbarRounding = 9.0f;
-    style.GrabRounding = 9.0f;
-    style.TabRounding = 9.0f;
-    style.WindowBorderSize = glass ? 0.0f : 1.0f;
-    style.PopupBorderSize = glass ? 0.0f : 1.0f;
+    const bool flat = CabbirdUiFlatStyle();
+    const bool glass = !flat && cabbird::glass::Active();
+    style.WindowRounding = flat ? 6.0f : 18.0f;
+    style.ChildRounding = flat ? 4.0f : 14.0f;
+    style.FrameRounding = flat ? 4.0f : 9.0f;
+    style.PopupRounding = flat ? 6.0f : 14.0f;
+    style.ScrollbarRounding = flat ? 4.0f : 9.0f;
+    style.GrabRounding = flat ? 4.0f : 9.0f;
+    style.TabRounding = flat ? 4.0f : 9.0f;
+    style.WindowBorderSize = flat ? 1.0f : (glass ? 0.0f : 1.0f);
+    style.PopupBorderSize = flat ? 1.0f : (glass ? 0.0f : 1.0f);
     style.ChildBorderSize = 0.0f;
-    style.FrameBorderSize = 0.0f;
+    style.FrameBorderSize = flat ? 1.0f : 0.0f;
     style.TabBorderSize = 0.0f;
     style.TabBarBorderSize = 1.0f;
-    style.TabBarOverlineSize = 0.0f;
+    style.TabBarOverlineSize = flat ? 2.0f : 0.0f;
     style.SeparatorTextBorderSize = 1.0f;
-    style.WindowPadding = ImVec2(14.0f, 14.0f);
-    style.FramePadding = ImVec2(10.0f, 6.0f);
+    style.WindowPadding = flat ? ImVec2(12.0f, 12.0f) : ImVec2(14.0f, 14.0f);
+    style.FramePadding = flat ? ImVec2(9.0f, 5.0f) : ImVec2(10.0f, 6.0f);
     style.ItemSpacing = ImVec2(8.0f, 7.0f);
     style.ItemInnerSpacing = ImVec2(8.0f, 5.0f);
     style.CellPadding = ImVec2(8.0f, 5.0f);
     style.IndentSpacing = 16.0f;
-    style.ScrollbarSize = 10.0f;
+    style.ScrollbarSize = flat ? 12.0f : 10.0f;
     style.GrabMinSize = 12.0f;
     style.SelectableTextAlign = ImVec2(0.0f, 0.5f);
     const auto ink = [&theme](const float alpha) {
@@ -487,51 +515,51 @@ void ApplyCabbirdUiStyle() noexcept {
     // opt out explicitly, rather than making every menu reveal the game.
     colors[ImGuiCol_PopupBg] = ImVec4(theme.popup_background.red,
         theme.popup_background.green, theme.popup_background.blue, 1.0f);
-    colors[ImGuiCol_Border] = ink(0.12f);
+    colors[ImGuiCol_Border] = flat ? ImGuiColor(theme.border) : ink(0.12f);
     colors[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_FrameBg] = ink(0.075f);
-    colors[ImGuiCol_FrameBgHovered] = ink(0.075f);
-    colors[ImGuiCol_FrameBgActive] = ink(0.15f);
+    colors[ImGuiCol_FrameBg] = flat ? ImGuiColor(theme.frame) : ink(0.075f);
+    colors[ImGuiCol_FrameBgHovered] = flat ? ImGuiColor(theme.frame_hovered) : ink(0.075f);
+    colors[ImGuiCol_FrameBgActive] = flat ? ImGuiColor(theme.frame_active) : ink(0.15f);
     colors[ImGuiCol_TitleBg] = ImGuiColor(theme.navigation_background);
     colors[ImGuiCol_TitleBgActive] = ImGuiColor(theme.window_background);
     colors[ImGuiCol_TitleBgCollapsed] = ImGuiColor(theme.navigation_background);
     colors[ImGuiCol_MenuBarBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_Button] = ink(0.085f);
-    colors[ImGuiCol_ButtonHovered] = ink(0.085f);
-    colors[ImGuiCol_ButtonActive] = ink(0.18f);
-    colors[ImGuiCol_Header] = accent(0.20f);
-    // Hover never changes a background: on glass any fill under the pointer
-    // reads as a shadow. Controls signal hover through their label instead.
-    colors[ImGuiCol_HeaderHovered] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_HeaderActive] = accent(0.30f);
+    colors[ImGuiCol_Button] = flat ? ImGuiColor(theme.button) : ink(0.085f);
+    colors[ImGuiCol_ButtonHovered] = flat ? ImGuiColor(theme.button_hovered) : ink(0.085f);
+    colors[ImGuiCol_ButtonActive] = flat ? ImGuiColor(theme.button_active) : ink(0.18f);
+    colors[ImGuiCol_Header] = flat ? ImGuiColor(theme.accent_soft) : accent(0.20f);
+    // Hover never changes a background on glass, while flat native controls show clear hover feedback.
+    colors[ImGuiCol_HeaderHovered] = flat
+        ? ImGuiColor(theme.row_hovered) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    colors[ImGuiCol_HeaderActive] = accent(flat ? 0.24f : 0.30f);
     colors[ImGuiCol_CheckMark] = ImGuiColor(theme.accent);
     colors[ImGuiCol_SliderGrab] = ImGuiColor(theme.accent);
     colors[ImGuiCol_SliderGrabActive] = ImGuiColor(theme.accent_active);
-    colors[ImGuiCol_Separator] = ink(0.10f);
+    colors[ImGuiCol_Separator] = flat ? ImGuiColor(theme.border) : ink(0.10f);
     colors[ImGuiCol_SeparatorHovered] = accent(0.55f);
     colors[ImGuiCol_SeparatorActive] = accent(0.85f);
     colors[ImGuiCol_ScrollbarBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_ScrollbarGrab] = ink(0.20f);
-    colors[ImGuiCol_ScrollbarGrabHovered] = ink(0.30f);
-    colors[ImGuiCol_ScrollbarGrabActive] = ink(0.40f);
+    colors[ImGuiCol_ScrollbarGrab] = flat ? ImVec4(0.68f, 0.68f, 0.68f, 1.0f) : ink(0.20f);
+    colors[ImGuiCol_ScrollbarGrabHovered] = flat ? ImVec4(0.54f, 0.54f, 0.54f, 1.0f) : ink(0.30f);
+    colors[ImGuiCol_ScrollbarGrabActive] = flat ? ImVec4(0.42f, 0.42f, 0.42f, 1.0f) : ink(0.40f);
     colors[ImGuiCol_ResizeGrip] = accent(0.0f);
     colors[ImGuiCol_ResizeGripHovered] = accent(0.45f);
     colors[ImGuiCol_ResizeGripActive] = accent(0.80f);
-    colors[ImGuiCol_Tab] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_TabHovered] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_TabSelected] = ink(0.11f);
+    colors[ImGuiCol_Tab] = flat ? ImVec4(0.91f, 0.91f, 0.91f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    colors[ImGuiCol_TabHovered] = flat ? ImVec4(0.86f, 0.86f, 0.86f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    colors[ImGuiCol_TabSelected] = flat ? ImGuiColor(theme.child_background) : ink(0.11f);
     colors[ImGuiCol_TabSelectedOverline] = ImGuiColor(theme.accent);
-    colors[ImGuiCol_TabDimmed] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_TabDimmedSelected] = ink(0.08f);
-    colors[ImGuiCol_TableHeaderBg] = ink(0.05f);
-    colors[ImGuiCol_TableBorderStrong] = ink(0.12f);
-    colors[ImGuiCol_TableBorderLight] = ink(0.07f);
+    colors[ImGuiCol_TabDimmed] = flat ? ImVec4(0.93f, 0.93f, 0.93f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    colors[ImGuiCol_TabDimmedSelected] = flat ? ImVec4(0.96f, 0.96f, 0.96f, 1.0f) : ink(0.08f);
+    colors[ImGuiCol_TableHeaderBg] = flat ? ImVec4(0.92f, 0.92f, 0.92f, 1.0f) : ink(0.05f);
+    colors[ImGuiCol_TableBorderStrong] = flat ? ImGuiColor(theme.border) : ink(0.12f);
+    colors[ImGuiCol_TableBorderLight] = flat ? ImVec4(0.87f, 0.87f, 0.87f, 1.0f) : ink(0.07f);
     colors[ImGuiCol_TableRowBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_TableRowBgAlt] = ink(0.03f);
+    colors[ImGuiCol_TableRowBgAlt] = flat ? ImVec4(0.975f, 0.975f, 0.975f, 1.0f) : ink(0.03f);
     colors[ImGuiCol_TextLink] = ImGuiColor(theme.info);
     colors[ImGuiCol_TextSelectedBg] = accent(0.32f);
     colors[ImGuiCol_NavCursor] = ImGuiColor(theme.accent);
-    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.22f);
+    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, flat ? 0.16f : 0.22f);
     colors[ImGuiCol_PlotLines] = ImGuiColor(theme.accent);
     colors[ImGuiCol_PlotHistogram] = ImGuiColor(theme.accent);
     style.ScaleAllSizes(scale);
@@ -580,6 +608,7 @@ bool ConfigureCabbirdUiFontAtlasFromMemory(
         ImFontConfig configuration;
         configuration.OversampleH = 2;
         configuration.OversampleV = 1;
+        configuration.PixelSnapH = true;
         SetFontName(configuration, scale);
         ImFont* const font = AddCachedFontFromPath(*io.Fonts,
             L"C:\\Windows\\Fonts\\segoeui.ttf",

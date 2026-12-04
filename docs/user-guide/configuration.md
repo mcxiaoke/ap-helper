@@ -4,14 +4,14 @@ Cabbird 的主要配置都在包自己的目录里，**不写注册表**。
 
 | 文件 | 谁读它 | 说明 |
 |---|---|---|
-| `CabbirdLauncher.json` | 启动器 | 游戏路径、独立主题、语言、背景与帧率；未选择主题时使用浅色 Paper |
+| `CabbirdLauncher.json` | 启动器 | 游戏路径、独立主题、语言、背景与帧率；未选择主题时使用浅色 Windows 浅色 |
 | [`config/cabbird.ini`](../../config/cabbird.ini) | 宿主（`AnalyzerConfig::Load`）与启动器 | 平台、性能、Profile 目录 |
 | [`assets/cabbird_overlay.ini`](../../assets/cabbird_overlay.ini) | 宿主运行时 | 钩子/覆盖层/日志开关 |
 | `Cabbird\config\plugin-enablement.json` | `PluginManager` | 每个插件的启用状态，**热加载** |
 | [`config/plugin-repositories.json`](../../config/plugin-repositories.json) | 插件仓储子系统 | 第三方插件源 |
 | [CN](../../profiles/cn/unity-build-profiles.json) / [Global](../../profiles/global/unity-build-profiles.json) / [Japan](../../profiles/jp/unity-build-profiles.json) | Unity 适配层 | 目标 build 的符号/方法描述 |
 
-启动器的设置与游戏内界面分别保存，默认均为 Paper（纸张）。配色包括苔藓、极光、余烬、纸张、CabbirdHub 及自定义五色，
+启动器的设置与游戏内界面分别保存，默认均为 Windows 浅色（原生无模糊浅色风格）。配色包括苔藓、极光、余烬、纸张、Windows 浅色、CabbirdHub 及自定义五色，
 支持背景图片及居中/裁剪/拉伸、
 独立语言、交互帧率和主窗口快捷键。帧率可选 15、30、60、120、240 FPS，默认 120；
 静止时每秒检查八次界面变化，最小化时暂停绘制。
@@ -171,7 +171,7 @@ Profile 没有绑定成功时，依赖它的 Unity 服务会按 `UNAVAILABLE` �
 **静默回退英文**——所以手工拷漏一个目录会得到「看起来完整其实不是」的包。
 
 管理界面采用底部导航、圆角卡片和 DX11 Liquid Glass；材质不可用时使用同尺寸的实色回退。
-设置里可改的界面项还包括：配色方案（`苔藓` / `极光` / `余烬` / `纸张` / `CabbirdHub` / `自定义`）、
+设置里可改的界面项还包括：配色方案（`苔藓` / `极光` / `余烬` / `纸张` / `Windows 浅色` / `CabbirdHub` / `自定义`）、
 界面缩放（100–200，步长 5）、窗口不透明度（10–100，步长 5）、减少动效、降低透明效果、记住上次页面、
 手柄导航、最低日志级别、缓冲日志记录数（1000–100000，步长 1000）、开发者模式、
 详细性能诊断。校验规则见 `locales/host/zh-CN.json` 的 `settings.validation.*`。

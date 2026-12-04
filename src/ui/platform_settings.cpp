@@ -308,7 +308,7 @@ public:
             }
             const nlohmann::json& values = document.at("values");
             snapshot_.values.interface_palette = unitymem::ParseCabbirdUiPalette(
-                values.value("interface.palette", std::string{"paper"}));
+                values.value("interface.palette", std::string{"windows"}));
             ReadColorValue(values, "interface.custom_accent",
                 snapshot_.values.interface_custom_colors.accent);
             ReadColorValue(values, "interface.custom_text",

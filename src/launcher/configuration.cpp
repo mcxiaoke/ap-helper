@@ -27,7 +27,7 @@ constexpr std::wstring_view kJapaneseLauncherDirectoryName = L"AZUPRO_JP_Gamelau
 std::string ValidLauncherTheme(const std::string_view name) {
     const auto palette = ParseCabbirdUiPalette(name);
     return ToString(palette) == name
-        ? std::string(name) : std::string("paper");
+        ? std::string(name) : std::string("windows");
 }
 
 std::string HexColorText(const CabbirdUiColor color) {

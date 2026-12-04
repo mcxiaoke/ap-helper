@@ -261,6 +261,7 @@
     "settings.palette.aurora": "极光",
     "settings.palette.ember": "余烬",
     "settings.palette.paper": "纸张",
+    "settings.palette.windows": "Windows 浅色",
     "settings.palette.custom": "自定义",
     "settings.interface.custom_accent": "强调色",
     "settings.interface.custom_accent_hint": "用于高亮、选中状态和活动控件",
