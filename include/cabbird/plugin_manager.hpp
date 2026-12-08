@@ -152,9 +152,6 @@ struct PluginStopDiagnostic {
 // indefinitely queued.
 using UiResourceWorkerDispatcher = std::function<bool(
     std::string owner, std::uint64_t generation, std::function<void()> callback)>;
-using PluginLoadPredicate = std::function<bool(const cabbird::PluginManifest& manifest)>;
-using PluginActivationObserver = std::function<void(
-    std::string_view plugin_id, std::uint64_t generation, bool entering)>;
 
 class PluginManager {
 public:
@@ -166,9 +163,7 @@ public:
         std::shared_ptr<cabbird::StructuredLogger> logger = {},
         cabbird::HotkeyDispatcher input_dispatcher = {},
         UiResourceWorkerDispatcher ui_resource_worker_dispatcher = {},
-        cabbird::IpcPost ipc_post = {},
-        PluginLoadPredicate load_predicate = {},
-        PluginActivationObserver activation_observer = {});
+        cabbird::IpcPost ipc_post = {});
     ~PluginManager();
 
     PluginManager(const PluginManager&) = delete;
@@ -226,7 +221,7 @@ public:
     [[nodiscard]] std::unordered_set<std::string> FavoritePlugins() const;
     // Must be called only from the validated game-thread anchor.
     void GameUpdate(double delta_seconds);
-    void Draw(void* imgui_context);
+    void Draw(void* imgui_context, bool persistent_overlays_only = false);
     void SetImGuiContext(void* imgui_context) noexcept;
     void SetUiService(const CabbirdUiServiceV1* service);
     // Must be set before LoadAll; locale and plugin catalogs are frozen per generation.
@@ -298,8 +293,6 @@ public:
 
 private:
     struct LoadedPlugin;
-    [[nodiscard]] bool LoadAllowed(const cabbird::PluginCatalogEntry& entry) const;
-    void PublishSuspended(const cabbird::PluginCatalogEntry& entry);
     bool LoadCatalogEntry(const cabbird::PluginCatalogEntry& entry, std::string* failure = nullptr);
     void LogImpl(
         CabbirdCoreLogLevelV1 level,
@@ -383,8 +376,6 @@ private:
     std::function<void(std::string_view, std::uint64_t)> queued_callback_canceller_;
     std::function<std::uint32_t(std::function<void()>, std::chrono::milliseconds)> game_stop_invoker_;
     std::function<void(const PluginCallbackEvidence&)> callback_evidence_observer_;
-    PluginLoadPredicate load_predicate_;
-    PluginActivationObserver activation_observer_;
     std::function<void(std::vector<PluginUsageObservation>)> usage_observer_;
     std::unordered_map<std::string, std::chrono::system_clock::time_point> pending_usage_;
     std::chrono::steady_clock::time_point last_usage_observation_{};

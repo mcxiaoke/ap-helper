@@ -1,6 +1,89 @@
 # Built-in package declarations. cabbird_add_plugin owns staging and installation.
 
 if(CABBIRD_BUILD_BUILTIN_PLUGINS)
+cabbird_add_plugin(RouteCapture
+    SOURCES plugins/RouteCapture/plugin.cpp
+        plugins/RouteCapture/common/src/kibo_points.cpp
+        plugins/RouteCapture/common/src/managed.cpp
+        plugins/RouteCapture/common/src/teleport.cpp
+    MANIFEST plugins/RouteCapture/manifest.json
+    PACKAGE_NAME RouteCapture)
+target_include_directories(RouteCapture PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/plugins/RouteCapture/common/include"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RouteCapture")
+target_link_libraries(RouteCapture PRIVATE nlohmann_json::nlohmann_json advapi32)
+target_compile_options(RouteCapture PRIVATE /utf-8)
+
+# Embed the same catalog data shipped in the package. A clone builds without
+# an external dump, data checkout, Python installation or another CMake project.
+set(route_directory "${CMAKE_CURRENT_SOURCE_DIR}/plugins/RouteCapture/assets/data")
+file(GLOB route_assets CONFIGURE_DEPENDS "${route_directory}/*.tsv")
+set(route_header "${CMAKE_CURRENT_BINARY_DIR}/generated/RouteCapture/azur/embedded_data.hpp")
+add_custom_command(OUTPUT "${route_header}"
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${route_directory}"
+        "-DOUTPUT=${route_header}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedRouteCaptureSources.cmake"
+    DEPENDS ${route_assets} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedRouteCaptureSources.cmake"
+    VERBATIM)
+target_sources(RouteCapture PRIVATE "${route_header}")
+
+cabbird_add_plugin(HomeInventory
+    SOURCES plugins/HomeInventory/plugin.cpp plugins/HomeInventory/release_assist.cpp
+        plugins/HomeInventory/release_scan.cpp
+    MANIFEST plugins/HomeInventory/manifest.json
+    PACKAGE_NAME HomeInventory)
+target_link_libraries(HomeInventory PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(HomeInventory PRIVATE /utf-8)
+cabbird_add_plugin(HomeAutomation
+    SOURCES plugins/HomeAutomation/plugin.cpp
+    MANIFEST plugins/HomeAutomation/manifest.json
+    PACKAGE_NAME HomeAutomation)
+target_link_libraries(HomeAutomation PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(HomeAutomation PRIVATE /utf-8)
+cabbird_add_plugin(WorldTools
+    SOURCES plugins/WorldTools/plugin.cpp
+    MANIFEST plugins/WorldTools/manifest.json
+    PACKAGE_NAME WorldTools)
+target_link_libraries(WorldTools PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(WorldTools PRIVATE /utf-8)
+
+cabbird_add_plugin(CombatTools
+    SOURCES plugins/CombatTools/plugin.cpp
+    MANIFEST plugins/CombatTools/manifest.json
+    PACKAGE_NAME CombatTools)
+target_link_libraries(CombatTools PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(CombatTools PRIVATE /utf-8)
+
+cabbird_add_plugin(AppearanceTools
+    SOURCES plugins/AppearanceTools/plugin.cpp plugins/AppearanceTools/runtime.cpp
+        plugins/AppearanceTools/world.cpp plugins/AppearanceTools/world_dorm.cpp
+        plugins/AppearanceTools/world_wardrobe.cpp
+    MANIFEST plugins/AppearanceTools/manifest.json
+    PACKAGE_NAME AppearanceTools)
+target_link_libraries(AppearanceTools PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(AppearanceTools PRIVATE /utf-8)
+
+cabbird_add_plugin(ExplorationTools
+    SOURCES plugins/ExplorationTools/plugin.cpp
+    MANIFEST plugins/ExplorationTools/manifest.json
+    PACKAGE_NAME ExplorationTools)
+target_link_libraries(ExplorationTools PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(ExplorationTools PRIVATE /utf-8)
+
+cabbird_add_plugin(LuaConsole
+    SOURCES plugins/LuaConsole/plugin.cpp
+    MANIFEST plugins/LuaConsole/manifest.json
+    PACKAGE_NAME LuaConsole)
+target_link_libraries(LuaConsole PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(LuaConsole PRIVATE /utf-8)
+
+cabbird_add_plugin(TrialKibo
+    SOURCES plugins/TrialKibo/plugin.cpp
+    MANIFEST plugins/TrialKibo/manifest.json
+    PACKAGE_NAME TrialKibo)
+target_link_libraries(TrialKibo PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(TrialKibo PRIVATE /utf-8)
+
 cabbird_add_plugin(EntityOverlay
     SOURCES plugins/EntityOverlay/plugin.cpp
     MANIFEST plugins/EntityOverlay/manifest.json
@@ -41,21 +124,27 @@ cabbird_add_plugin(PlayerTeleport
     MANIFEST plugins/PlayerTeleport/manifest.json
     PACKAGE_NAME PlayerTeleport)
 target_link_libraries(PlayerTeleport PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(PlayerTeleport PRIVATE shell32)
 
 cabbird_add_plugin(DamageReplay
     SOURCES plugins/DamageReplay/plugin.cpp
     MANIFEST plugins/DamageReplay/manifest.json
     PACKAGE_NAME DamageReplay)
 
+target_link_libraries(DamageReplay PRIVATE nlohmann_json::nlohmann_json)
+
 cabbird_add_plugin(MoveSpeed
     SOURCES plugins/MoveSpeed/plugin.cpp
     MANIFEST plugins/MoveSpeed/manifest.json
     PACKAGE_NAME MoveSpeed)
 
+target_link_libraries(MoveSpeed PRIVATE nlohmann_json::nlohmann_json)
+
 cabbird_add_plugin(StoryTools
     SOURCES plugins/StoryTools/plugin.cpp
     MANIFEST plugins/StoryTools/manifest.json
     PACKAGE_NAME StoryTools)
+target_link_libraries(StoryTools PRIVATE nlohmann_json::nlohmann_json)
 
 cabbird_add_plugin(EntityTeleport
     SOURCES plugins/EntityTeleport/plugin.cpp
@@ -74,17 +163,52 @@ cabbird_add_plugin(GodMode
     MANIFEST plugins/GodMode/manifest.json
     PACKAGE_NAME GodMode)
 
+target_link_libraries(GodMode PRIVATE nlohmann_json::nlohmann_json)
+
+cabbird_add_plugin(BuffTools
+    SOURCES plugins/BuffTools/plugin.cpp
+    MANIFEST plugins/BuffTools/manifest.json
+    PACKAGE_NAME BuffTools)
+target_link_libraries(BuffTools PRIVATE nlohmann_json::nlohmann_json)
+
+cabbird_add_plugin(BackgroundMute
+    SOURCES plugins/BackgroundMute/plugin.cpp
+    MANIFEST plugins/BackgroundMute/manifest.json
+    PACKAGE_NAME BackgroundMute)
+target_link_libraries(BackgroundMute PRIVATE ole32)
+target_compile_options(BackgroundMute PRIVATE /utf-8)
+
 cabbird_add_plugin(NoCameraFade
     SOURCES plugins/NoCameraFade/plugin.cpp
     MANIFEST plugins/NoCameraFade/manifest.json
     PACKAGE_NAME NoCameraFade)
+
+target_link_libraries(NoCameraFade PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(NoCameraFade PRIVATE /utf-8)
 
 cabbird_add_plugin(SpecialKiboMarkers
-    SOURCES plugins/SpecialKiboMarkers/plugin.cpp
+    SOURCES plugins/SpecialKiboMarkers/plugin.cpp plugins/SpecialKiboMarkers/map_scan.cpp
     MANIFEST plugins/SpecialKiboMarkers/manifest.json
     PACKAGE_NAME SpecialKiboMarkers)
 target_link_libraries(SpecialKiboMarkers PRIVATE nlohmann_json::nlohmann_json)
+
+cabbird_add_plugin(MapMarkers
+    SOURCES plugins/MapMarkers/plugin.cpp
+    MANIFEST plugins/MapMarkers/manifest.json
+    PACKAGE_NAME MapMarkers)
+target_link_libraries(MapMarkers PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(MapMarkers PRIVATE /utf-8)
+
+cabbird_add_plugin(RarityScan
+    SOURCES plugins/RarityScan/plugin.cpp plugins/RarityScan/pet_catch.cpp
+    MANIFEST plugins/RarityScan/manifest.json
+    PACKAGE_NAME RarityScan)
+target_link_libraries(RarityScan PRIVATE nlohmann_json::nlohmann_json)
+# The restored scan owns managed roots that must unwind after an SEH fault.
+get_target_property(rarity_scan_compile_options RarityScan COMPILE_OPTIONS)
+list(REMOVE_ITEM rarity_scan_compile_options /EHsc)
+set_property(TARGET RarityScan PROPERTY COMPILE_OPTIONS "${rarity_scan_compile_options}")
+target_compile_options(RarityScan PRIVATE /utf-8 /EHa)
 
 cabbird_add_plugin(Collectibles
     SOURCES plugins/Collectibles/plugin.cpp
@@ -92,6 +216,13 @@ cabbird_add_plugin(Collectibles
     PACKAGE_NAME Collectibles)
 target_link_libraries(Collectibles PRIVATE nlohmann_json::nlohmann_json)
 
+cabbird_add_plugin(KiboRelease
+    SOURCES plugins/KiboRelease/plugin.cpp
+            plugins/KiboRelease/release_assist.cpp
+            plugins/KiboRelease/release_scan.cpp
+    MANIFEST plugins/KiboRelease/manifest.json
+    PACKAGE_NAME KiboRelease)
+target_link_libraries(KiboRelease PRIVATE nlohmann_json::nlohmann_json)
 cabbird_add_plugin(BetterPose
     SOURCES plugins/BetterPose/plugin.cpp plugins/BetterPose/mmd_retarget.cpp
     MANIFEST plugins/BetterPose/manifest.json
@@ -113,6 +244,8 @@ cabbird_add_plugin(NoSkillCD
     SOURCES plugins/NoSkillCD/plugin.cpp
     MANIFEST plugins/NoSkillCD/manifest.json
     PACKAGE_NAME NoSkillCD)
+
+target_link_libraries(NoSkillCD PRIVATE nlohmann_json::nlohmann_json)
 
 cabbird_add_plugin(AutoPuzzle
     SOURCES plugins/AutoPuzzle/plugin.cpp
@@ -138,18 +271,87 @@ cabbird_add_plugin(GlobalSpeed
     PACKAGE_NAME GlobalSpeed)
 target_link_libraries(GlobalSpeed PRIVATE nlohmann_json::nlohmann_json)
 
+cabbird_add_plugin(CharacterScale
+    SOURCES plugins/CharacterScale/plugin.cpp
+    MANIFEST plugins/CharacterScale/manifest.json
+    PACKAGE_NAME CharacterScale)
+target_link_libraries(CharacterScale PRIVATE nlohmann_json::nlohmann_json)
+
 cabbird_add_plugin(AlwaysCrit
     SOURCES plugins/AlwaysCrit/plugin.cpp
     MANIFEST plugins/AlwaysCrit/manifest.json
     PACKAGE_NAME AlwaysCrit)
 target_link_libraries(AlwaysCrit PRIVATE nlohmann_json::nlohmann_json)
 
-cabbird_add_plugin(RarityScan
-    SOURCES plugins/RarityScan/plugin.cpp
-    MANIFEST plugins/RarityScan/manifest.json
-    PACKAGE_NAME RarityScan)
-target_link_libraries(RarityScan PRIVATE nlohmann_json::nlohmann_json)
-target_compile_options(RarityScan PRIVATE /utf-8)
+if(MSVC AND CABBIRD_ENABLE_PLUGIN_PCH)
+    # Shared precompiled header for in-tree builtin plugins (omitting <windows.h>
+    # so plugins keep full control over Win32 header inclusion order).
+    get_property(_cabbird_pch_targets GLOBAL PROPERTY CABBIRD_RELEASE_PLUGIN_TARGETS)
+    set(_cabbird_pch_json_targets)
+    set(_cabbird_pch_std_targets)
+    foreach(_cabbird_pch_target IN LISTS _cabbird_pch_targets)
+        get_target_property(_cabbird_pch_links ${_cabbird_pch_target} LINK_LIBRARIES)
+        if(_cabbird_pch_links MATCHES "nlohmann_json")
+            list(APPEND _cabbird_pch_json_targets ${_cabbird_pch_target})
+        else()
+            list(APPEND _cabbird_pch_std_targets ${_cabbird_pch_target})
+        endif()
+    endforeach()
+    set(CABBIRD_PLUGIN_PCH_STUB "${CABBIRD_GENERATED_DIR}/cabbird_plugin_pch_stub.cpp")
+    if(NOT EXISTS "${CABBIRD_PLUGIN_PCH_STUB}")
+        file(WRITE "${CABBIRD_PLUGIN_PCH_STUB}" "namespace { int cabbird_pch_stub = 0; }\n")
+    endif()
+    set(_cabbird_pch_common_headers
+        $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
+        $<$<COMPILE_LANGUAGE:CXX>:<array>>
+        $<$<COMPILE_LANGUAGE:CXX>:<atomic>>
+        $<$<COMPILE_LANGUAGE:CXX>:<chrono>>
+        $<$<COMPILE_LANGUAGE:CXX>:<cstdint>>
+        $<$<COMPILE_LANGUAGE:CXX>:<cstring>>
+        $<$<COMPILE_LANGUAGE:CXX>:<filesystem>>
+        $<$<COMPILE_LANGUAGE:CXX>:<map>>
+        $<$<COMPILE_LANGUAGE:CXX>:<memory>>
+        $<$<COMPILE_LANGUAGE:CXX>:<mutex>>
+        $<$<COMPILE_LANGUAGE:CXX>:<optional>>
+        $<$<COMPILE_LANGUAGE:CXX>:<set>>
+        $<$<COMPILE_LANGUAGE:CXX>:<string>>
+        $<$<COMPILE_LANGUAGE:CXX>:<string_view>>
+        $<$<COMPILE_LANGUAGE:CXX>:<unordered_map>>
+        $<$<COMPILE_LANGUAGE:CXX>:<unordered_set>>
+        $<$<COMPILE_LANGUAGE:CXX>:<vector>>
+        $<$<COMPILE_LANGUAGE:CXX>:<cabbird/sdk/cpp.hpp>>
+        $<$<COMPILE_LANGUAGE:CXX>:<cabbird/sdk/localization.hpp>>
+        $<$<COMPILE_LANGUAGE:CXX>:<cabbird/sdk/profile.hpp>>)
+    if(_cabbird_pch_json_targets)
+        add_library(cabbird_pch_plugin_json STATIC "${CABBIRD_PLUGIN_PCH_STUB}")
+        target_link_libraries(cabbird_pch_plugin_json PRIVATE Cabbird::sdk nlohmann_json::nlohmann_json)
+        target_compile_options(cabbird_pch_plugin_json PRIVATE
+            /W4
+            $<$<COMPILE_LANGUAGE:CXX>:/Zc:threadSafeInit->
+            $<$<COMPILE_LANGUAGE:CXX>:/permissive->
+            /EHsc)
+        target_precompile_headers(cabbird_pch_plugin_json PRIVATE
+            ${_cabbird_pch_common_headers}
+            $<$<COMPILE_LANGUAGE:CXX>:<nlohmann/json.hpp>>)
+        foreach(_cabbird_pch_target IN LISTS _cabbird_pch_json_targets)
+            target_precompile_headers(${_cabbird_pch_target} REUSE_FROM cabbird_pch_plugin_json)
+        endforeach()
+    endif()
+    if(_cabbird_pch_std_targets)
+        add_library(cabbird_pch_plugin_std STATIC "${CABBIRD_PLUGIN_PCH_STUB}")
+        target_link_libraries(cabbird_pch_plugin_std PRIVATE Cabbird::sdk)
+        target_compile_options(cabbird_pch_plugin_std PRIVATE
+            /W4
+            $<$<COMPILE_LANGUAGE:CXX>:/Zc:threadSafeInit->
+            $<$<COMPILE_LANGUAGE:CXX>:/permissive->
+            /EHsc)
+        target_precompile_headers(cabbird_pch_plugin_std PRIVATE
+            ${_cabbird_pch_common_headers})
+        foreach(_cabbird_pch_target IN LISTS _cabbird_pch_std_targets)
+            target_precompile_headers(${_cabbird_pch_target} REUSE_FROM cabbird_pch_plugin_std)
+        endforeach()
+    endif()
+endif()
 
 endif()
 

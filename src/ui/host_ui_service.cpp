@@ -1486,13 +1486,17 @@ const CabbirdUiServiceV1* HostUiServiceTable() noexcept {
 }
 
 void SetHostUiMenusCollapsed(bool collapsed) noexcept {
+    if (collapsed && g_plugin_draw_suppressed.load()) return;
     g_menus_collapsed.store(collapsed);
     g_menu_state_pending.store(true);
 }
 
 bool HostUiMenusCollapsed() noexcept { return g_menus_collapsed.load(); }
 
-void SetHostUiAllHidden(bool hidden) noexcept { g_all_hidden.store(hidden); }
+void SetHostUiAllHidden(bool hidden) noexcept {
+    if (hidden && g_plugin_draw_suppressed.load()) return;
+    g_all_hidden.store(hidden);
+}
 
 bool HostUiAllHidden() noexcept { return g_all_hidden.load(); }
 
@@ -1545,11 +1549,15 @@ void SetHostUiCurrentWindowLocked(const bool locked) noexcept {
 }
 
 void SetHostUiPluginDrawSuppressed(const bool suppressed) noexcept {
-    g_plugin_draw_suppressed.store(suppressed);
+    const bool was_suppressed = g_plugin_draw_suppressed.exchange(suppressed);
+    if (suppressed && !was_suppressed) {
+        SetHostUiAllHidden(false);
+        SetHostUiMenusCollapsed(false);
+    }
 }
 
 bool HostUiPluginDrawSuppressed() noexcept {
-    return g_all_hidden.load() || g_plugin_draw_suppressed.load();
+    return g_plugin_draw_suppressed.load();
 }
 
 void PrepareHostUiFrame() noexcept {

@@ -161,6 +161,9 @@ void RecordKeyboardMessage(
     if (down) {
         mailbox.menu_hotkey.RecordKeyDown(normalized, (lparam & 0x40000000L) != 0);
         mailbox.hide_all_hotkey.RecordKeyDown(normalized, (lparam & 0x40000000L) != 0);
+    } else {
+        mailbox.menu_hotkey.RecordKeyUp(normalized);
+        mailbox.hide_all_hotkey.RecordKeyUp(normalized);
     }
     if (normalized < cabbird::kInputKeyCount) mailbox.frame.keys[normalized] = down;
     UpdateModifiers(mailbox.frame);
@@ -221,6 +224,7 @@ void ReconcileAsyncInput(EmbeddedState& state, EmbeddedInputMailbox& mailbox) no
     // game window owns the foreground.
     const bool foreground =
         state.window != nullptr && GetForegroundWindow() == state.window;
+    mailbox.frame.window_focused = foreground;
     if (!foreground) {
         mailbox.frame.keys.fill(false);
         mailbox.frame.mouse_buttons.fill(false);
@@ -485,9 +489,9 @@ EmbeddedMenuHotkeyActions ConsumeEmbeddedMenuHotkeys(
     const bool focused =
         state.window != nullptr && GetForegroundWindow() == state.window;
     const auto consume = [&](cabbird::PlatformMenuHotkey& hotkey, unsigned key) {
-        const int key_state = state.input_installed ? 0 : GetAsyncKeyState(static_cast<int>(key));
+        const int key_state = GetAsyncKeyState(static_cast<int>(key));
         hotkey.Configure(key, key_state);
-        return hotkey.Consume(recording_menu_key, focused, key_state, state.input_installed);
+        return hotkey.Consume(recording_menu_key, focused, key_state);
     };
     const bool toggle_menu = consume(state.input_mailbox.menu_hotkey, menu_key);
     const bool toggle_hide_all = consume(state.input_mailbox.hide_all_hotkey, hide_all_key);

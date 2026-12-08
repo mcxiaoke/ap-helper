@@ -147,6 +147,26 @@ constexpr CabbirdUiThemeColors kCabbirdHub{
     Color(0.350f, 0.350f, 0.350f), Color(0.161f, 0.161f, 0.161f, 0.98f),
 };
 
+// Anomaly's Naiwa palette: cream #ffeeba, yellow #fcce44 and dark cocoa text.
+constexpr CabbirdUiThemeColors kNaiwa{
+    Color(0.290f, 0.227f, 0.071f), Color(0.541f, 0.455f, 0.251f),
+    Color(1.000f, 0.933f, 0.729f), Color(1.000f, 0.965f, 0.847f),
+    Color(1.000f, 0.973f, 0.886f), Color(0.863f, 0.725f, 0.392f),
+    Color(1.000f, 0.965f, 0.847f), Color(1.000f, 0.925f, 0.690f),
+    Color(1.000f, 0.901f, 0.593f), Color(1.000f, 0.937f, 0.769f),
+    Color(1.000f, 0.890f, 0.564f), Color(1.000f, 0.855f, 0.418f),
+    Color(0.988f, 0.808f, 0.267f), Color(1.000f, 0.867f, 0.431f),
+    Color(0.910f, 0.706f, 0.141f), Color(0.988f, 0.808f, 0.267f, 0.16f),
+    Color(0.298f, 0.686f, 0.416f), Color(0.910f, 0.569f, 0.165f),
+    Color(0.851f, 0.325f, 0.310f), Color(0.290f, 0.565f, 0.851f),
+    Color(0.227f, 0.173f, 0.031f), Color(1.000f, 0.890f, 0.627f),
+    Color(1.000f, 0.910f, 0.682f), Color(1.000f, 0.945f, 0.788f),
+    Color(1.000f, 0.965f, 0.847f), Color(0.929f, 0.891f, 0.769f),
+    Color(0.941f, 0.863f, 0.682f), Color(0.863f, 0.725f, 0.392f),
+    Color(0.290f, 0.227f, 0.071f), Color(1.000f, 0.965f, 0.847f),
+    Color(0.863f, 0.725f, 0.392f), Color(1.000f, 0.973f, 0.886f, 0.98f),
+};
+
 constexpr CabbirdUiColor MixColor(
     const CabbirdUiColor& from, const CabbirdUiColor& to, const float amount) noexcept {
     return Color(
@@ -200,9 +220,9 @@ CabbirdUiThemeColors BuildCustomTheme(const CabbirdUiCustomColors& colors) noexc
 
 CabbirdUiCustomColors g_custom_colors;
 CabbirdUiThemeColors g_custom_theme = BuildCustomTheme(g_custom_colors);
-std::atomic<CabbirdUiPalette> g_palette{CabbirdUiPalette::Windows};
+std::atomic<CabbirdUiPalette> g_palette{CabbirdUiPalette::Naiwa};
 std::atomic<float> g_surface_alpha{1.0f};
-CabbirdUiThemeColors g_surface_theme = kWindows;
+CabbirdUiThemeColors g_surface_theme = kNaiwa;
 std::filesystem::path g_runtime_root;
 
 const CabbirdUiThemeColors& BaseTheme() noexcept {
@@ -214,8 +234,9 @@ const CabbirdUiThemeColors& BaseTheme() noexcept {
         case CabbirdUiPalette::Custom: return g_custom_theme;
         case CabbirdUiPalette::Moss: return kMoss;
         case CabbirdUiPalette::CabbirdHub: return kCabbirdHub;
+        case CabbirdUiPalette::Naiwa: return kNaiwa;
     }
-    return kWindows;
+    return kNaiwa;
 }
 
 void RefreshSurfaceTheme() noexcept {
@@ -420,7 +441,7 @@ CabbirdUiColor CabbirdUiSurfaceColor() noexcept {
 }
 
 CabbirdUiPalette ParseCabbirdUiPalette(const std::string_view value) noexcept {
-    // Unknown or removed preset names use Windows; other settings remain intact.
+    // Unknown or removed preset names use Naiwa; other settings remain intact.
     if (value == "moss") return CabbirdUiPalette::Moss;
     if (value == "aurora") return CabbirdUiPalette::Aurora;
     if (value == "ember") return CabbirdUiPalette::Ember;
@@ -428,7 +449,8 @@ CabbirdUiPalette ParseCabbirdUiPalette(const std::string_view value) noexcept {
     if (value == "windows") return CabbirdUiPalette::Windows;
     if (value == "cabbirdhub") return CabbirdUiPalette::CabbirdHub;
     if (value == "custom") return CabbirdUiPalette::Custom;
-    return CabbirdUiPalette::Windows;
+    if (value == "naiwa") return CabbirdUiPalette::Naiwa;
+    return CabbirdUiPalette::Naiwa;
 }
 
 std::string_view ToString(const CabbirdUiPalette palette) noexcept {
@@ -440,8 +462,9 @@ std::string_view ToString(const CabbirdUiPalette palette) noexcept {
         case CabbirdUiPalette::Windows: return "windows";
         case CabbirdUiPalette::Custom: return "custom";
         case CabbirdUiPalette::CabbirdHub: return "cabbirdhub";
+        case CabbirdUiPalette::Naiwa: return "naiwa";
     }
-    return "windows";
+    return "naiwa";
 }
 
 void SetCabbirdUiRuntimeRoot(std::filesystem::path root) noexcept {

@@ -1,11 +1,11 @@
 {
   "schemaVersion": 2,
-  "id": "cabbird.rarity-scan",
+  "id": "carolbicsi.rarity-scan",
   "name": "Rarity Scan",
-  "author": "Cabbird",
+  "author": "CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.0",
-  "description": "Scans the whole map for wild pets and shows their rarity (ordinary, colour, flash, star colour), with a teleport action for each one. It reads the server's map data and configuration tables only; it never collects or catches anything.",
+  "version": "1.3.3",
+  "description": "Scans the whole map for wild pets and shows their rarity (ordinary, colour, flash, star colour), with a teleport and a catch action for each one.",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -26,8 +26,7 @@
     },
     {
       "id": "cabbird.plugin-state",
-      "minVersion": 1,
-      "optional": true
+      "minVersion": 1
     },
     {
       "id": "cabbird.ui",
@@ -42,8 +41,9 @@
       "minVersion": 1
     },
     {
-      "id": "cabbird.scheduler",
-      "minVersion": 1
+      "id": "cabbird.input",
+      "minVersion": 1,
+      "optional": true
     },
     {
       "id": "cabbird.localization",
@@ -51,11 +51,7 @@
     },
     {
       "id": "cabbird.unity.il2cpp",
-      "minVersion": 1
-    },
-    {
-      "id": "cabbird.unity.metadata",
-      "minVersion": 1
+      "minVersion": 2
     },
     {
       "id": "cabbird.unity.player",
@@ -66,20 +62,37 @@
       "minVersion": 1
     },
     {
-      "id": "cabbird.unity.overlay",
-      "minVersion": 1,
-      "optional": true
+      "id": "cabbird.profile",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.json",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.storage",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.scheduler",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.game-lifecycle",
+      "minVersion": 1
     }
   ],
   "capabilities": [
     "ui",
     "ui-window",
+    "input",
     "configuration",
-    "scheduler",
+    "memory-read",
     "unity-il2cpp",
-    "unity-metadata",
     "unity-player-snapshot",
     "unity-player-teleport",
-    "unity-overlay"
+    "storage",
+    "scheduler",
+    "json"
   ]
 }

@@ -4,20 +4,27 @@ Cabbird 的主要配置都在包自己的目录里，**不写注册表**。
 
 | 文件 | 谁读它 | 说明 |
 |---|---|---|
-| `CabbirdLauncher.json` | 启动器 | 游戏路径、独立主题、语言、背景与帧率；未选择主题时使用浅色 Windows 浅色 |
+| `CabbirdLauncher.json` | 启动器 | 游戏路径、独立主题、语言、背景与帧率；默认使用奶蛙（Naiwa） |
 | [`config/cabbird.ini`](../../config/cabbird.ini) | 宿主（`AnalyzerConfig::Load`）与启动器 | 平台、性能、Profile 目录 |
 | [`assets/cabbird_overlay.ini`](../../assets/cabbird_overlay.ini) | 宿主运行时 | 钩子/覆盖层/日志开关 |
 | `Cabbird\config\plugin-enablement.json` | `PluginManager` | 每个插件的启用状态，**热加载** |
 | [`config/plugin-repositories.json`](../../config/plugin-repositories.json) | 插件仓储子系统 | 第三方插件源 |
 | [CN](../../profiles/cn/unity-build-profiles.json) / [Global](../../profiles/global/unity-build-profiles.json) / [Japan](../../profiles/jp/unity-build-profiles.json) | Unity 适配层 | 目标 build 的符号/方法描述 |
 
-启动器的设置与游戏内界面分别保存，默认均为 Windows 浅色（原生无模糊浅色风格）。配色包括苔藓、极光、余烬、纸张、Windows 浅色、CabbirdHub 及自定义五色，
+启动器的设置与游戏内界面分别保存，默认均为奶蛙（Naiwa）。配色包括奶蛙、苔藓、极光、余烬、纸张、CabbirdHub 及自定义五色，
 支持背景图片及居中/裁剪/拉伸、
 独立语言、交互帧率和主窗口快捷键。帧率可选 15、30、60、120、240 FPS，默认 120；
 静止时每秒检查八次界面变化，最小化时暂停绘制。
 
+旧版启动器配置（schema 1 / 2）和游戏内界面配置（schema 1）首次加载时会切换为奶蛙，
+并分别保存为 schema 3 和 schema 2；其余设置保留，之后手动选择的配色会照常保存。
+
 主题布局位于运行目录的 `config/themes/`：游戏内优先读取 `<配色>.json`，再回退到 `layout.json`；
 启动器优先读取 `<配色>.launcher.json`，再使用同一回退规则。布局支持背景和贴纸，图片相对运行目录解析。
+随包提供奶蛙的完整配色、背景图、两张贴纸及游戏内和启动器各自的布局（`naiwa.json` / `naiwa.launcher.json`），
+布局仅在目标文件不存在时安装，更新不会覆盖用户编辑过的布局。
+启动器沿用 Anomaly 的顶部透明区和贴纸溢出绘制，画布上方额外预留 69.3 像素（随 DPI 缩放）。
+所有配色按同一主体画布居中，切换配色不移动窗口；更新弹窗也在主体画布中居中。
 背景可见度控制壁纸上方的底色，文字和控件保持清晰；窗口不透明度则控制整个游戏内界面。
 管理界面没有背景图片时使用不透明底板。独立插件窗口的标题与正文共享同一玻璃表面；
 开启降低透明效果或材质不可用时，整窗使用实色回退。
@@ -72,6 +79,7 @@ Game=ap
 启动器的 `设置 → 主窗口快捷键` 改的就是 `[Platform] ToggleKey`，写回的是
 `RuntimeSettingsRoot()` 指向的那份 `cabbird.ini`（优先 `<游戏目录>\Cabbird\cabbird.ini`）。
 `Delete` 是隐藏或恢复全部 UI 的独立快捷键；主窗口快捷键只控制主面板。
+每次启动的使用须知必须重新同意，确认前这两个快捷键都不能隐藏它；配置文件不能跳过须知。
 
 ## 2. `cabbird_overlay.ini`
 
@@ -106,15 +114,23 @@ Game=ap
 ```json
 {
   "schemaVersion": 1,
-  "enabled": false,
+  "enabled": true,
   "allowInsecureSources": false,
-  "repositories": []
+  "repositories": [
+    {
+      "url": "https://raw.githubusercontent.com/CabbirdAP/Cabbird/main/pluginmaster.json",
+      "enabled": true
+    }
+  ]
 }
 ```
 
-随包默认**关闭且没有任何源**，所以界面里的 **插件 → 可用** 初始是空的。
-在 **设置 → 第三方插件** 里启用并添加插件源；界面只接受 **HTTPS** 链接
-（`settings.repositories.invalid_url`：插件源链接必须使用 HTTPS）。
+新安装默认启用并预置 Cabbird 插件源，目录由主仓库的 [`pluginmaster.json`](../../pluginmaster.json) 维护。
+预置目录提供已发布的插件模板示例；启用源不会自动安装或启用插件。
+在 **插件 → 第三方插件** 中管理源，地址必须是返回 JSON 数组的 **HTTPS 直链**，不能填写 GitHub 仓库首页。
+
+升级保留已有的 `Cabbird\plugin-repositories.json`，不会覆盖用户的总开关或源列表。
+旧安装若仍为空，请手动启用第三方插件，添加上述 `raw.githubusercontent.com` 地址并刷新目录。
 
 ## 5. `unity-build-profiles.json`
 
@@ -171,7 +187,7 @@ Profile 没有绑定成功时，依赖它的 Unity 服务会按 `UNAVAILABLE` �
 **静默回退英文**——所以手工拷漏一个目录会得到「看起来完整其实不是」的包。
 
 管理界面采用底部导航、圆角卡片和 DX11 Liquid Glass；材质不可用时使用同尺寸的实色回退。
-设置里可改的界面项还包括：配色方案（`苔藓` / `极光` / `余烬` / `纸张` / `Windows 浅色` / `CabbirdHub` / `自定义`）、
+设置里可改的界面项还包括：配色方案（`苔藓` / `极光` / `余烬` / `纸张` / `CabbirdHub` / `自定义`）、
 界面缩放（100–200，步长 5）、窗口不透明度（10–100，步长 5）、减少动效、降低透明效果、记住上次页面、
 手柄导航、最低日志级别、缓冲日志记录数（1000–100000，步长 1000）、开发者模式、
 详细性能诊断。校验规则见 `locales/host/zh-CN.json` 的 `settings.validation.*`。

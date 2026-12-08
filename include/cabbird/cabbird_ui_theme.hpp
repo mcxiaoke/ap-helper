@@ -21,6 +21,7 @@ enum class CabbirdUiPalette : std::uint8_t {
     Windows,
     CabbirdHub,
     Custom,
+    Naiwa,
 };
 
 struct CabbirdUiColor final {

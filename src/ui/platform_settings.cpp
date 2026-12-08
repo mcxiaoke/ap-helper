@@ -22,6 +22,7 @@ namespace {
 constexpr std::wstring_view kSettingsPath = L"config/platform-settings.json";
 constexpr std::wstring_view kAnalyzerConfigPath = L"cabbird.ini";
 constexpr std::size_t kMaximumSettingsBytes = 64U * 1024U;
+constexpr int kSettingsSchemaVersion = 2;
 constexpr std::uint32_t kLegacyInterfaceScaleMinimumPercent = 75;
 
 bool IsMenuKeyValid(std::uint32_t key) noexcept;
@@ -135,7 +136,7 @@ nlohmann::json Serialize(
     const std::uint64_t revision,
     const std::string_view last_route) {
     return {
-        {"schemaVersion", 1},
+        {"schemaVersion", kSettingsSchemaVersion},
         {"revision", revision},
         {"lastRoute", last_route},
         {"values", {
@@ -152,7 +153,7 @@ nlohmann::json Serialize(
             {"interface.reduced_motion", values.interface_reduced_motion},
             {"interface.reduced_transparency", values.interface_reduced_transparency},
             {"interface.remember_last_route", values.interface_remember_last_route},
-            {"interface.notice_accepted_version", values.interface_notice_accepted_version},
+            {"interface.notice_scrolled_version", values.interface_notice_scrolled_version},
             {"input.menu_toggle", values.input_menu_toggle},
             {"input.hide_all_toggle", values.input_hide_all_toggle},
             {"input.capture_policy", PlatformInputCapturePolicyName(values.input_capture_policy)},
@@ -300,15 +301,20 @@ public:
         try {
             const std::string text(
                 reinterpret_cast<const char*>(read.bytes.data()), read.bytes.size());
-            const nlohmann::json document = nlohmann::json::parse(text);
-            if (!document.is_object() || document.value("schemaVersion", 0) != 1 ||
+            nlohmann::json document = nlohmann::json::parse(text);
+            const int schema_version = document.value("schemaVersion", 0);
+            if (!document.is_object() || (schema_version != 1 && schema_version != kSettingsSchemaVersion) ||
                 !document.contains("values") || !document.at("values").is_object()) {
                 throw nlohmann::json::type_error::create(
                     302, "platform settings document has an unsupported shape", &document);
             }
             const nlohmann::json& values = document.at("values");
-            snapshot_.values.interface_palette = unitymem::ParseCabbirdUiPalette(
-                values.value("interface.palette", std::string{"windows"}));
+            // Schema 1 predates Naiwa. Switch existing installations once, then
+            // honor any palette the user chooses in the current schema.
+            if (schema_version == kSettingsSchemaVersion) {
+                snapshot_.values.interface_palette = unitymem::ParseCabbirdUiPalette(
+                    values.value("interface.palette", std::string{"naiwa"}));
+            }
             ReadColorValue(values, "interface.custom_accent",
                 snapshot_.values.interface_custom_colors.accent);
             ReadColorValue(values, "interface.custom_text",
@@ -334,7 +340,7 @@ public:
             ReadValue(values, "interface.reduced_motion", snapshot_.values.interface_reduced_motion);
             ReadValue(values, "interface.reduced_transparency", snapshot_.values.interface_reduced_transparency);
             ReadValue(values, "interface.remember_last_route", snapshot_.values.interface_remember_last_route);
-            ReadValue(values, "interface.notice_accepted_version", snapshot_.values.interface_notice_accepted_version);
+            ReadValue(values, "interface.notice_scrolled_version", snapshot_.values.interface_notice_scrolled_version);
             const auto persisted_toggle = values.find("input.menu_toggle");
             if (persisted_toggle != values.end()) {
                 const auto json_toggle = persisted_toggle->get<std::uint32_t>();
@@ -367,6 +373,17 @@ public:
             if (IsKnownRoute(route)) snapshot_.last_route = route;
             const auto errors = ValidatePlatformSettings(snapshot_.values);
             if (!errors.empty()) throw std::invalid_argument(errors.front().message);
+            if (schema_version < kSettingsSchemaVersion) {
+                document["schemaVersion"] = kSettingsSchemaVersion;
+                document["values"]["interface.palette"] = "naiwa";
+                document["revision"] = ++snapshot_.revision;
+                const std::string migrated = document.dump(2);
+                if (!storage_.WriteAtomic(kSettingsPath,
+                        std::as_bytes(std::span(migrated.data(), migrated.size())))) {
+                    snapshot_.reason = "default palette migration could not be written atomically";
+                    return false;
+                }
+            }
             snapshot_.ready = true;
             snapshot_.reason.clear();
             return true;
@@ -410,7 +427,8 @@ public:
         }
 
         auto values = request.values;
-        values.interface_notice_accepted_version = snapshot_.values.interface_notice_accepted_version;
+        values.interface_notice_scrolled_version =
+            snapshot_.values.interface_notice_scrolled_version;
         const std::uint64_t revision = snapshot_.revision + 1;
         const std::string text = Serialize(values, revision, snapshot_.last_route).dump(2);
         const auto bytes = std::as_bytes(std::span(text.data(), text.size()));
@@ -483,18 +501,18 @@ public:
         return true;
     }
 
-    bool RecordNoticeAcceptance(const std::uint32_t version) {
+    bool RecordNoticeScrollCompletion(const std::uint32_t version) {
         if (version == 0) return false;
         std::scoped_lock lock(mutex_);
         if (!snapshot_.ready) return false;
-        const std::uint32_t previous = snapshot_.values.interface_notice_accepted_version;
+        const std::uint32_t previous = snapshot_.values.interface_notice_scrolled_version;
         if (previous >= version) return true;
-        snapshot_.values.interface_notice_accepted_version = version;
+        snapshot_.values.interface_notice_scrolled_version = version;
         const std::string text =
             Serialize(snapshot_.values, snapshot_.revision, snapshot_.last_route).dump(2);
         const auto bytes = std::as_bytes(std::span(text.data(), text.size()));
         if (!storage_.WriteAtomic(kSettingsPath, bytes)) {
-            snapshot_.values.interface_notice_accepted_version = previous;
+            snapshot_.values.interface_notice_scrolled_version = previous;
             return false;
         }
         return true;
@@ -525,8 +543,8 @@ bool PlatformSettingsStore::RecordLastRoute(const std::string_view route) {
     return impl_->RecordLastRoute(route);
 }
 
-bool PlatformSettingsStore::RecordNoticeAcceptance(const std::uint32_t version) {
-    return impl_->RecordNoticeAcceptance(version);
+bool PlatformSettingsStore::RecordNoticeScrollCompletion(const std::uint32_t version) {
+    return impl_->RecordNoticeScrollCompletion(version);
 }
 
 }  // namespace cabbird

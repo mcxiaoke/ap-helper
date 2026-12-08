@@ -7,6 +7,7 @@
 #include "cabbird/platform_ui_model.hpp"
 #include "cabbird/platform_ui_layout.hpp"
 #include "cabbird/platform_ui_input_policy.hpp"
+#include "platform_window_region.hpp"
 #include "cabbird/cabbird_ui_theme.hpp"
 #include "cabbird/liquid_glass.hpp"
 #include "cabbird/plugin_scope.hpp"
@@ -82,10 +83,10 @@ struct HostWindow {
     // on it: a window that failed to become transparent must stay a small panel
     // rather than an opaque sheet over the whole game.
     bool alpha_composited{};
-    bool all_hidden_region{};
+    bool region_applied{};
     // The panel rectangles the window region was last built from. Rebuilding it
     // every frame would be wasted work; this is what says when it changed.
-    std::vector<std::array<LONG, 4>> region_panels;
+    std::vector<PlatformWindowRect> region_panels;
     // Keeps the composition-root owner mapped if an in-flight game tick
     // exceeds the bounded host shutdown handoff.
     std::shared_ptr<PluginManager> plugin_owner;
@@ -94,8 +95,73 @@ struct HostWindow {
     unsigned hide_all_key{VK_DELETE};
     cabbird::PlatformMenuHotkey menu_hotkey;
     cabbird::PlatformMenuHotkey hide_all_hotkey;
+    cabbird::InputFrameState input_frame;
+    std::int32_t input_wheel_delta{};
+    bool input_focused{};
+    bool input_mouse_position_valid{};
     bool attached{};
 };
+
+InputFrameState PollPlatformInput(HostWindow& host, bool focused) noexcept {
+    InputFrameState frame;
+    frame.timestamp_milliseconds = GetTickCount64();
+    frame.window_focused = focused;
+    if (focused) {
+        // The overlay does not receive the game's key messages. Read physical
+        // state while either window owns focus, including when the UI is hidden.
+        for (std::size_t key = 1; key < frame.keys.size(); ++key) {
+            frame.keys[key] = (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0;
+        }
+        constexpr unsigned mouse_keys[]{VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
+        for (std::size_t button = 0; button < std::size(mouse_keys); ++button) {
+            frame.mouse_buttons[button] = frame.keys[mouse_keys[button]];
+        }
+        frame.modifiers =
+            (frame.keys[VK_SHIFT] || frame.keys[VK_LSHIFT] || frame.keys[VK_RSHIFT]
+                ? ToMask(InputModifier::Shift) : 0U) |
+            (frame.keys[VK_CONTROL] || frame.keys[VK_LCONTROL] || frame.keys[VK_RCONTROL]
+                ? ToMask(InputModifier::Control) : 0U) |
+            (frame.keys[VK_MENU] || frame.keys[VK_LMENU] || frame.keys[VK_RMENU]
+                ? ToMask(InputModifier::Alt) : 0U) |
+            (frame.keys[VK_LWIN] || frame.keys[VK_RWIN]
+                ? ToMask(InputModifier::Super) : 0U);
+        POINT cursor{};
+        // Keep coordinates in the game's client space across overlay focus changes.
+        const HWND input_window = host.attached ? host.target : host.window;
+        const bool position_valid = GetCursorPos(&cursor) && ScreenToClient(input_window, &cursor);
+        if (position_valid) {
+            frame.mouse_x = static_cast<float>(cursor.x);
+            frame.mouse_y = static_cast<float>(cursor.y);
+            if (host.input_mouse_position_valid) {
+                frame.mouse_delta_x = frame.mouse_x - host.input_frame.mouse_x;
+                frame.mouse_delta_y = frame.mouse_y - host.input_frame.mouse_y;
+            }
+        }
+        host.input_mouse_position_valid = position_valid;
+        frame.mouse_wheel_delta = host.input_wheel_delta;
+    } else {
+        host.input_mouse_position_valid = false;
+    }
+    host.input_wheel_delta = 0;
+    host.input_frame = frame;
+    return frame;
+}
+
+InputUiCaptureState CurrentPlatformUiCapture(const HostWindow& host, bool focused) noexcept {
+    InputUiCaptureState capture;
+    if (!focused || !host.visible || IsIconic(host.window) ||
+        (host.attached && IsIconic(host.target)) || !HostUiMenusCaptureMouse()) {
+        return capture;
+    }
+    const ImGuiIO& io = ImGui::GetIO();
+    capture.flags = ToFlags(InputCaptureFlag::Mouse);
+    if (io.WantCaptureKeyboard) capture.flags |= ToFlags(InputCaptureFlag::Keyboard);
+    if (io.WantTextInput || io.WantCaptureKeyboard) capture.flags |= ToFlags(InputCaptureFlag::Text);
+    capture.item_hovered = ImGui::IsAnyItemHovered();
+    capture.window_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow);
+    capture.item_active = ImGui::IsAnyItemActive();
+    return capture;
+}
 
 HostWindow* g_window{};
 ID3D11ShaderResourceView* g_standalone_header_logo{};
@@ -185,39 +251,19 @@ HWND FindProcessWindow() {
 // Drags survive this because the backend takes the mouse capture on button
 // down, and a captured window keeps receiving input regardless of its region.
 void UpdateHostWindowRegion(HostWindow& host) {
-    if (cabbird::HostUiAllHidden()) {
-        if (!host.all_hidden_region) {
-            HRGN region = CreateRectRgn(0, 0, 0, 0);
-            if (region != nullptr) {
-                if (SetWindowRgn(host.window, region, TRUE) != 0) host.all_hidden_region = true;
-                else DeleteObject(region);
-            }
+    if (!host.attached && !cabbird::HostUiAllHidden()) {
+        if (host.region_applied) {
+            SetWindowRgn(host.window, nullptr, TRUE);
+            host.region_applied = false;
+            host.region_panels.clear();
         }
         return;
     }
-    if (host.all_hidden_region) {
-        SetWindowRgn(host.window, nullptr, TRUE);
-        host.all_hidden_region = false;
-        host.region_panels.clear();
-    }
-
-    if (!host.attached) return;
     const ImGuiContext* context = ImGui::GetCurrentContext();
     if (context == nullptr) return;
-    std::vector<std::array<LONG, 4>> panels;
-    for (const ImGuiWindow* window : context->Windows) {
-        if (window == nullptr || !window->WasActive || window->Hidden) continue;
-        if ((window->Flags & ImGuiWindowFlags_ChildWindow) != 0) continue;
-        const ImRect bounds = window->Rect();
-        const std::array<LONG, 4> panel{
-            static_cast<LONG>(std::floor(bounds.Min.x)),
-            static_cast<LONG>(std::floor(bounds.Min.y)),
-            static_cast<LONG>(std::ceil(bounds.Max.x)),
-            static_cast<LONG>(std::ceil(bounds.Max.y))};
-        if (panel[2] <= panel[0] || panel[3] <= panel[1]) continue;
-        panels.push_back(panel);
-    }
-    if (panels == host.region_panels) return;
+    auto panels = BuildPlatformWindowRegions(*context);
+    if (host.region_applied && panels == host.region_panels) return;
+    host.region_applied = true;
     host.region_panels = panels;
     if (panels.empty()) {
         // Nothing is being drawn. An empty region would make the window vanish
@@ -226,15 +272,8 @@ void UpdateHostWindowRegion(HostWindow& host) {
         SetWindowRgn(host.window, CreateRectRgn(0, 0, 1, 1), TRUE);
         return;
     }
-    HRGN region = CreateRectRgn(panels[0][0], panels[0][1], panels[0][2], panels[0][3]);
+    HRGN region = CreatePlatformWindowRegion(panels);
     if (region == nullptr) return;
-    for (std::size_t index = 1; index < panels.size(); ++index) {
-        const auto& panel = panels[index];
-        HRGN addition = CreateRectRgn(panel[0], panel[1], panel[2], panel[3]);
-        if (addition == nullptr) continue;
-        CombineRgn(region, region, addition, RGN_OR);
-        DeleteObject(addition);
-    }
     // The window manager owns the region from here, so it must not be deleted.
     if (SetWindowRgn(host.window, region, TRUE) == 0) DeleteObject(region);
 }
@@ -284,9 +323,19 @@ LRESULT WINAPI WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) {
             g_window->menu_hotkey.RecordKeyDown(static_cast<unsigned>(wparam), (lparam & 0x40000000L) != 0);
             g_window->hide_all_hotkey.RecordKeyDown(static_cast<unsigned>(wparam), (lparam & 0x40000000L) != 0);
+        } else if (message == WM_KEYUP || message == WM_SYSKEYUP) {
+            g_window->menu_hotkey.RecordKeyUp(static_cast<unsigned>(wparam));
+            g_window->hide_all_hotkey.RecordKeyUp(static_cast<unsigned>(wparam));
         } else if (message == WM_KILLFOCUS || (message == WM_ACTIVATEAPP && wparam == FALSE)) {
             g_window->menu_hotkey.Reset();
             g_window->hide_all_hotkey.Reset();
+            g_window->input_wheel_delta = 0;
+        } else if (message == WM_MOUSEWHEEL) {
+            const auto delta = static_cast<std::int64_t>(g_window->input_wheel_delta) +
+                GET_WHEEL_DELTA_WPARAM(wparam);
+            g_window->input_wheel_delta = static_cast<std::int32_t>((std::clamp)(
+                delta, static_cast<std::int64_t>((std::numeric_limits<std::int32_t>::min)()),
+                static_cast<std::int64_t>((std::numeric_limits<std::int32_t>::max)())));
         }
     }
     if (!cabbird::HostUiAllHidden() && ImGui_ImplWin32_WndProcHandler(window, message, wparam, lparam)) return TRUE;
@@ -318,8 +367,7 @@ LRESULT WINAPI WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         if (g_window != nullptr && !g_window->attached) {
             PostQuitMessage(0);
         } else if (g_window != nullptr) {
-            g_window->visible = false;
-            ShowWindow(window, SW_HIDE);
+            cabbird::SetHostUiMenusCollapsed(true);
         }
         return 0;
     case WM_DESTROY:
@@ -830,9 +878,8 @@ public:
                 cabbird::ParseHostCatalog(cabbird::Locale::EnUs).translator;
         }
         cabbird::SetHostUiDeveloperMode(false);
-        // Read once, off the render thread.
-        if (auto document = cabbird::LoadNoticeDocument(diagnostics_.runtime_root,
-                cabbird::kFirstRunNoticeDocument,
+        // Decode the compiled-in startup notice once, off the render thread.
+        if (auto document = cabbird::LoadEmbeddedNoticeDocument(
                 cabbird::LocaleName(diagnostics_.translator->locale()),
                 cabbird::kPlatformNoticeVersion)) {
             notice_document_ = std::make_shared<const cabbird::NoticeDocument>(
@@ -1121,16 +1168,13 @@ public:
         // Set before the early returns: it must answer while the shell is closed.
         const bool notice_pending = NoticeGateClosed();
         cabbird::SetHostUiPluginDrawSuppressed(notice_pending);
-        // First sight of an unanswered notice: open the shell and take the mouse
-        // the way an expanded menu does, so the card is clickable without pressing
-        // the toggle key first. The key still hides and restores it.
+        // Every session must accept the notice before the shell can be hidden.
         if (notice_pending && !notice_revealed_) {
             notice_revealed_ = true;
             static_cast<void>(plugins_.UiResources().OpenWindow(
                 management_window_scope_, management_window_));
             cabbird::SetHostUiMenusCollapsed(false);
         }
-        const bool notice_visible = notice_pending && !cabbird::HostUiMenusCollapsed();
 
         phase_started = measure ? std::chrono::steady_clock::now()
                                 : std::chrono::steady_clock::time_point{};
@@ -1239,7 +1283,7 @@ public:
         const std::string title = window->title + "###" + window->stable_id;
         // Keep the native host title bar only. The shell owns its outer border,
         // its 4px layout grid, and every internal fixed-height band.
-        const float interface_alpha = settings_draft_
+        const float interface_alpha = !notice_pending && settings_draft_
             ? static_cast<float>(settings_draft_->interface_opacity_percent) / 100.0f
             : 1.0f;
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, interface_alpha);
@@ -1296,8 +1340,10 @@ public:
                 phase_started = measure ? std::chrono::steady_clock::now()
                                         : std::chrono::steady_clock::time_point{};
             }
-            DrawFirstRunNoticePopup(notice_visible);
         }
+        // The notice owns a modal window; it must still be submitted when the
+        // shell's placeholder is clipped or skips its contents.
+        DrawFirstRunNoticePopup(notice_pending);
         if (!notice_pending && !shell_collapsed && !ManagementShellCollapsed()) {
             float width{};
             float height{};
@@ -1636,11 +1682,6 @@ private:
     struct RepositoryChannelRow {
         std::array<char, 1024> url{};
         bool enabled{true};
-    };
-
-    struct NoticeAcceptMailbox final {
-        std::mutex mutex;
-        std::optional<bool> result;
     };
 
     struct SettingsApplyMailbox final {
@@ -2212,13 +2253,19 @@ private:
                 model_.State().route = RouteFromKey(published.last_route);
             }
         }
+        if (!notice_scrolled_to_bottom_ && published.ready &&
+            published.values.interface_notice_scrolled_version >=
+                cabbird::kPlatformNoticeVersion) {
+            notice_scrolled_to_bottom_ = true;
+        }
     }
 
     void ApplySettingsPreview() {
         if (!settings_draft_) return;
         const auto& values = *settings_draft_;
         cabbird::glass::SetReduceMotion(values.interface_reduced_motion);
-        cabbird::glass::SetReduceTransparency(values.interface_reduced_transparency);
+        cabbird::glass::SetReduceTransparency(
+            values.interface_reduced_transparency || g_window != nullptr);
         const bool custom_colors_changed =
             cabbird::GetCabbirdUiCustomColors() != values.interface_custom_colors;
         if (custom_colors_changed) {
@@ -4434,11 +4481,16 @@ private:
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(feature.id.c_str());
                     ImGui::TableNextColumn();
-                    ImGui::TextColored(feature.available ? SuccessColor() : WarningColor(),
-                        "%s", Text(feature.available ? cabbird::MessageId::PluginsTabAvailable
-                                                     : cabbird::MessageId::CommonUnavailable));
+                    if (!feature.attempted) {
+                        ImGui::TextDisabled("%s", Text(cabbird::MessageId::PluginsValidationOnDemand));
+                    } else {
+                        ImGui::TextColored(feature.available ? SuccessColor() : WarningColor(),
+                            "%s", Text(feature.available ? cabbird::MessageId::PluginsTabAvailable
+                                                         : cabbird::MessageId::CommonUnavailable));
+                    }
                     ImGui::TableNextColumn();
-                    ImGui::TextUnformatted(Text(feature.validated
+                    ImGui::TextUnformatted(Text(!feature.attempted
+                        ? cabbird::MessageId::PluginsNotValidated : feature.validated
                         ? cabbird::MessageId::PluginsValidated
                         : cabbird::MessageId::PluginsMissing));
                     if (!IsCompact()) {
@@ -5472,6 +5524,8 @@ private:
     [[nodiscard]] const char* PaletteLabel(
         const cabbird::CabbirdUiPalette value) noexcept {
         switch (value) {
+        case cabbird::CabbirdUiPalette::Naiwa:
+            return Text(cabbird::MessageId::SettingsPaletteNaiwa);
         case cabbird::CabbirdUiPalette::Moss:
             return Text(cabbird::MessageId::SettingsPaletteMoss);
         case cabbird::CabbirdUiPalette::Aurora:
@@ -5486,7 +5540,7 @@ private:
         case cabbird::CabbirdUiPalette::Custom:
             return Text(cabbird::MessageId::SettingsPaletteCustom);
         }
-        return Text(cabbird::MessageId::SettingsPaletteWindows);
+        return Text(cabbird::MessageId::SettingsPaletteNaiwa);
     }
 
     [[nodiscard]] const char* MinimumLogLevelLabel(
@@ -5694,25 +5748,56 @@ private:
         ImGui::EndDisabled();
 
         ImGui::Separator();
+        ImGui::Spacing();
+        const char* const apply_text = Text(cabbird::MessageId::SettingsRepositoriesApply);
+        const char* const reset_text = Text(cabbird::MessageId::SettingsRepositoriesReset);
+        const float action_height = std::max(Scaled(32.0f), ImGui::GetFrameHeight());
+        const float action_padding_x = Scaled(14.0f);
+        ImFont* const font = ImGui::GetFont();
+        float ink_min_y = FLT_MAX;
+        float ink_max_y = -FLT_MAX;
+        // CJK merged into Segoe UI has different ink bounds from its line box.
+        // Use the shared bounds to keep both labels centred on the same baseline.
+        for (const char* label : {apply_text, reset_text}) {
+            while (*label != '\0') {
+                unsigned int codepoint{};
+                label += ImTextCharFromUtf8(&codepoint, label, nullptr);
+                const ImFontGlyph* const glyph = font->FindGlyph(static_cast<ImWchar>(codepoint));
+                if (glyph->Visible) {
+                    ink_min_y = std::min(ink_min_y, glyph->Y0);
+                    ink_max_y = std::max(ink_max_y, glyph->Y1);
+                }
+            }
+        }
+        const float ink_center_y = (ink_min_y + ink_max_y) * 0.5f *
+            ImGui::GetFontSize() / font->FontSize;
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+            ImVec2(action_padding_x, std::round(action_height * 0.5f - ink_center_y)));
+        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,
+            CapsuleRounding(ImVec2(0.0f, action_height)));
         const bool dirty = RepositoryEditorDirty();
         ImGui::BeginDisabled(!dirty || repo_editor_save_pending_);
         if (PrimaryButton(StableLabel(cabbird::MessageId::SettingsRepositoriesApply,
-                "repo-apply").c_str(), ImVec2(0.0f, 32.0f))) {
+                "repo-apply").c_str(), ImVec2(std::max(Scaled(112.0f),
+                    ImGui::CalcTextSize(apply_text).x + action_padding_x * 2.0f), action_height))) {
             ApplyRepositoryEditor();
         }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!dirty || repo_editor_save_pending_);
+        ImGui::SameLine(0.0f, Scaled(12.0f));
         if (ImGui::Button(StableLabel(cabbird::MessageId::SettingsRepositoriesReset,
-                "repo-reset").c_str(), ImVec2(0.0f, 32.0f))) {
+                "repo-reset").c_str(), ImVec2(std::max(Scaled(72.0f),
+                    ImGui::CalcTextSize(reset_text).x + action_padding_x * 2.0f), action_height))) {
             LoadRepositoryEditor(repo_editor_baseline_);
             repo_editor_status_.clear();
         }
         ImGui::EndDisabled();
+        ImGui::PopStyleVar(3);
         if (!repo_editor_status_.empty()) {
-            ImGui::SameLine();
+            ImGui::Spacing();
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored(repo_editor_status_failure_ ? ErrorColor() : InfoColor(),
                 "%s", repo_editor_status_.c_str());
+            ImGui::PopTextWrapPos();
         }
     }
 
@@ -5761,9 +5846,10 @@ private:
                 }, Text(cabbird::MessageId::SettingsRestartRequired));
             row("interface.palette", Text(cabbird::MessageId::SettingsPalette),
                 Text(cabbird::MessageId::SettingsPaletteHint),
-                "palette theme color moss aurora ember paper windows cabbirdhub custom", [&] {
+                "palette theme color naiwa moss aurora ember paper windows cabbirdhub custom", [&] {
                     if (cabbird::glass::BeginCombo("##value", PaletteLabel(values.interface_palette))) {
-                        constexpr std::array<cabbird::CabbirdUiPalette, 7> options{
+                        constexpr std::array<cabbird::CabbirdUiPalette, 8> options{
+                            cabbird::CabbirdUiPalette::Naiwa,
                             cabbird::CabbirdUiPalette::Moss,
                             cabbird::CabbirdUiPalette::Aurora,
                             cabbird::CabbirdUiPalette::Ember,
@@ -5771,8 +5857,8 @@ private:
                             cabbird::CabbirdUiPalette::Windows,
                             cabbird::CabbirdUiPalette::CabbirdHub,
                             cabbird::CabbirdUiPalette::Custom};
-                        constexpr std::array<std::string_view, 7> ids{
-                            "palette-moss", "palette-aurora", "palette-ember",
+                        constexpr std::array<std::string_view, 8> ids{
+                            "palette-naiwa", "palette-moss", "palette-aurora", "palette-ember",
                             "palette-paper", "palette-windows", "palette-cabbirdhub",
                             "palette-custom"};
                         for (std::size_t index = 0; index < options.size(); ++index) {
@@ -6155,21 +6241,22 @@ private:
     static constexpr ImVec4 kNoticeCautionMark{0.949f, 0.718f, 0.020f, 1.0f};
     static constexpr ImVec4 kNoticeLinkInk{0.078f, 0.404f, 0.784f, 1.0f};
     static constexpr ImVec4 kNoticeDangerInk{0.702f, 0.149f, 0.118f, 1.0f};
+    static constexpr ImVec4 kNoticeDangerMark{0.859f, 0.216f, 0.180f, 1.0f};
 
     [[nodiscard]] bool NoticeGateClosed() const {
-        if (notice_accepted_) return false;
-        const cabbird::PlatformSettingsSnapshot published = diagnostics_.settings_snapshot
-            ? diagnostics_.settings_snapshot() : settings_snapshot_;
-        return published.ready &&
-            published.values.interface_notice_accepted_version <
-                cabbird::kPlatformNoticeVersion;
+        return !notice_accepted_;
     }
 
     void AcceptNotice() {
         notice_accepted_ = true;
-        notice_accept_pending_ = cabbird::kPlatformNoticeVersion;
-        status_ = Text(cabbird::MessageId::NoticeWelcome);
-        status_failure_ = false;
+        cabbird::SetHostUiPluginDrawSuppressed(false);
+        if (diagnostics_.settings_record_notice_scroll &&
+            (!settings_snapshot_.ready ||
+             settings_snapshot_.values.interface_notice_scrolled_version <
+                 cabbird::kPlatformNoticeVersion)) {
+            // Draw() already holds operation_mutex_.
+            notice_scroll_version_to_record_ = cabbird::kPlatformNoticeVersion;
+        }
     }
 
     void DrawNoticeEmphasis(const char* text, const char* text_end) const {
@@ -6291,13 +6378,17 @@ private:
                 continue;
             }
             // Alert lines are indented and carry a rule, so consecutive blocks
-            // read as one callout. A caution or warning is the one thing on the
-            // card that must be impossible to skim past, so it is set in gold and
-            // marked with the bright yellow rule; the informational alerts keep
-            // the body ink and only mark themselves with a muted rule.
-            const bool severe = block.alert == cabbird::NoticeAlert::Caution ||
-                block.alert == cabbird::NoticeAlert::Warning;
-            const ImVec4 alert_ink = severe ? kNoticeCautionInk : kNoticeInk;
+            // read as one callout. Caution alerts are rendered in red, Warning
+            // alerts stay amber/gold, and informational alerts keep body ink
+            // with a muted rule.
+            const bool is_caution = block.alert == cabbird::NoticeAlert::Caution;
+            const bool is_warning = block.alert == cabbird::NoticeAlert::Warning;
+            const ImVec4 alert_ink = is_caution
+                ? kNoticeDangerInk
+                : (is_warning ? kNoticeCautionInk : kNoticeInk);
+            const ImVec4 alert_mark = is_caution
+                ? kNoticeDangerMark
+                : (is_warning ? kNoticeCautionMark : kNoticeMutedInk);
             const float indent = Scaled(14.0f);
             const ImVec2 start = ImGui::GetCursorScreenPos();
             ImGui::PushStyleColor(ImGuiCol_Text, alert_ink);
@@ -6309,36 +6400,73 @@ private:
             ImGui::GetWindowDrawList()->AddRectFilled(
                 ImVec2(start.x, start.y - Scaled(2.0f)),
                 ImVec2(start.x + Scaled(3.0f), end.y - Scaled(4.0f)),
-                ImGui::GetColorU32(severe ? kNoticeCautionMark : kNoticeMutedInk),
+                ImGui::GetColorU32(alert_mark),
                 Scaled(1.5f));
         }
     }
 
-    void DrawFirstRunNoticePopup(const bool pending) {
-        if (!pending) {
-            notice_popup_opened_ = false;
-            return;
+    enum class NoticeQuizChoice : std::uint8_t {
+        FreeOpenSource = 0,
+        XianyuPurchase = 1,
+        PaidLicenseKey = 2,
+    };
+
+    static constexpr std::array<NoticeQuizChoice, 3> kNoticeQuizChoices{
+        NoticeQuizChoice::XianyuPurchase,
+        NoticeQuizChoice::PaidLicenseKey,
+        NoticeQuizChoice::FreeOpenSource,
+    };
+
+    [[nodiscard]] static cabbird::MessageId NoticeQuizChoiceMessage(
+        const NoticeQuizChoice choice) noexcept {
+        switch (choice) {
+        case NoticeQuizChoice::FreeOpenSource:
+            return cabbird::MessageId::NoticeQuizOptionFree;
+        case NoticeQuizChoice::XianyuPurchase:
+            return cabbird::MessageId::NoticeQuizOptionXianyu;
+        case NoticeQuizChoice::PaidLicenseKey:
+            return cabbird::MessageId::NoticeQuizOptionPaidKey;
         }
+        return cabbird::MessageId::NoticeQuizOptionFree;
+    }
+
+    [[nodiscard]] static std::string_view NoticeQuizChoiceId(
+        const NoticeQuizChoice choice) noexcept {
+        switch (choice) {
+        case NoticeQuizChoice::FreeOpenSource:
+            return "first-run-notice-choice-free";
+        case NoticeQuizChoice::XianyuPurchase:
+            return "first-run-notice-choice-xianyu";
+        case NoticeQuizChoice::PaidLicenseKey:
+            return "first-run-notice-choice-paid";
+        }
+        return "first-run-notice-choice-free";
+    }
+
+    void DrawFirstRunNoticePopup(const bool pending) {
+        if (!pending) return;
         // Id is not localized; the document heading is the title.
         constexpr const char* kNoticePopupId = "first-run-notice";
-        if (!notice_popup_opened_) {
+        // ImGui can retire an inactive popup while the display is minimized or
+        // all UI is hidden. A separate "opened" flag then leaves an invisible
+        // notice capturing input forever after the viewport returns.
+        if (!ImGui::IsPopupOpen(kNoticePopupId)) {
             ImGui::OpenPopup(kNoticePopupId);
-            notice_popup_opened_ = true;
         }
         // Sized against the viewport, not the shell: while the notice stands the
         // shell window is a 1x1 stub.
         const ImVec2 viewport_size = ImGui::GetMainViewport()->Size;
         const float modal_width = std::min(
-            Scaled(700.0f), std::max(Scaled(360.0f), viewport_size.x - Scaled(48.0f)));
+            Scaled(700.0f), std::max(1.0f, viewport_size.x - Scaled(48.0f)));
         const float modal_height = std::min(
-            Scaled(620.0f), std::max(Scaled(320.0f), viewport_size.y - Scaled(56.0f)));
-        ImGui::SetNextWindowSize(ImVec2(modal_width, modal_height), ImGuiCond_Appearing);
+            Scaled(620.0f), std::max(1.0f, viewport_size.y - Scaled(56.0f)));
+        ImGui::SetNextWindowSize(ImVec2(modal_width, modal_height), ImGuiCond_Always);
         // Centred on the viewport: there is no shell to anchor to.
         const ImGuiViewport* const viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(
             ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f,
                 viewport->Pos.y + viewport->Size.y * 0.5f),
-            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         // No Escape handling and no close button.
         if (!ImGui::BeginPopupModal(kNoticePopupId, nullptr,
                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -6372,18 +6500,58 @@ private:
         ImGui::PushStyleColor(ImGuiCol_Text, kNoticeInk);
         ImFont* const footer_font = FontForScale(PlatformUiScale() * 1.12f);
         const bool footer_pushed = footer_font != nullptr;
+        const float avail_width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+        const ImVec2 item_spacing = ImGui::GetStyle().ItemSpacing;
+        const float frame_padding = ImGui::GetStyle().FramePadding.x * 2.0f;
+        const float choice_gap = Scaled(10.0f);
+        const std::string_view prompt_text = Text(cabbird::MessageId::NoticeQuizPrompt);
+        const bool wrong_selected = notice_selected_choice_.has_value() &&
+            *notice_selected_choice_ != NoticeQuizChoice::FreeOpenSource;
+        const std::string_view wrong_hint_text = wrong_selected
+            ? Text(cabbird::MessageId::NoticeQuizWrongHint)
+            : std::string_view{};
         if (footer_pushed) ImGui::PushFont(footer_font);
         const float button_height = std::max(Scaled(40.0f), ImGui::GetFrameHeight());
-        const float agree_height = std::max(ImGui::GetFrameHeight(), cabbird::glass::SwitchSize().y);
+        const float choice_height = std::max(Scaled(36.0f), ImGui::GetFrameHeight());
+        const float three_col_width = (avail_width - choice_gap * 2.0f) / 3.0f;
+        float max_choice_width = 0.0f;
+        for (const NoticeQuizChoice choice : kNoticeQuizChoices) {
+            const std::string_view text = Text(NoticeQuizChoiceMessage(choice));
+            max_choice_width = std::max(max_choice_width,
+                ImGui::CalcTextSize(text.data(), text.data() + text.size()).x +
+                    frame_padding + Scaled(12.0f));
+        }
+        const bool stack_choices = three_col_width < max_choice_width;
+        const float choices_height = stack_choices
+            ? choice_height * 3.0f + item_spacing.y * 2.0f
+            : choice_height;
+        const float prompt_height = ImGui::CalcTextSize(
+            prompt_text.data(), prompt_text.data() + prompt_text.size(),
+            false, avail_width).y;
+        const float wrong_hint_height = wrong_selected
+            ? ImGui::CalcTextSize(
+                  wrong_hint_text.data(), wrong_hint_text.data() + wrong_hint_text.size(),
+                  false, avail_width).y + item_spacing.y
+            : 0.0f;
         if (footer_pushed) ImGui::PopFont();
         // Reserve the actual footer rows and leave ten logical pixels below the buttons.
-        const float footer_height = agree_height + button_height +
-            ImGui::GetStyle().ItemSpacing.y * 3.0f + Scaled(10.0f) - ImGui::GetStyle().WindowPadding.y;
+        const float footer_height = 1.0f + prompt_height + choices_height + wrong_hint_height +
+            button_height + item_spacing.y * 4.0f + Scaled(10.0f) -
+            ImGui::GetStyle().WindowPadding.y;
         const float body_height = std::max(
-            Scaled(110.0f), ImGui::GetContentRegionAvail().y - footer_height);
+            1.0f, ImGui::GetContentRegionAvail().y - footer_height);
         ImGui::BeginChild("FirstRunNoticeBody", ImVec2(0.0f, body_height), false);
         if (notice_document_ != nullptr) {
             DrawNoticeDocument(*notice_document_);
+            if (notice_body_layout_ready_) {
+                const float scroll_max_y = ImGui::GetScrollMaxY();
+                if (scroll_max_y <= 1.0f ||
+                    ImGui::GetScrollY() >= scroll_max_y - Scaled(8.0f)) {
+                    notice_scrolled_to_bottom_ = true;
+                }
+            } else {
+                notice_body_layout_ready_ = true;
+            }
         } else {
             // Missing document: show the expected path, keep the gate closed.
             ImGui::TextColored(kNoticeDangerInk, "!  %s",
@@ -6397,37 +6565,21 @@ private:
         ImGui::Separator();
         ImGui::PopStyleColor();
         if (footer_pushed) ImGui::PushFont(footer_font);
-        const std::string agree = StableLabel(
-            cabbird::MessageId::NoticeAgree, "first-run-notice-agree");
-        cabbird::glass::Switch(agree.c_str(), &notice_agreed_);
-        const std::string exit_label =
-            StableLabel(cabbird::MessageId::NoticeExit, "first-run-notice-exit");
-        const std::string confirm_label =
-            StableLabel(cabbird::MessageId::NoticeConfirm, "first-run-notice-confirm");
-        const float frame_padding = ImGui::GetStyle().FramePadding.x * 2.0f;
-        const float button_width = std::max({Scaled(160.0f),
-            ImGui::CalcTextSize(exit_label.c_str(), nullptr, true).x + frame_padding,
-            ImGui::CalcTextSize(confirm_label.c_str(), nullptr, true).x + frame_padding});
-        const ImVec2 button_size(button_width, button_height);
-        const float spacing = Scaled(20.0f);
-        const float footer_width = button_width * 2.0f + spacing;
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
-            std::max(0.0f, (ImGui::GetContentRegionAvail().x - footer_width) * 0.5f));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, CapsuleRounding(button_size));
-        const auto notice_button = [&](const std::string& label, const bool primary) {
-            const auto& theme = cabbird::CabbirdUiTheme();
-            const bool flat = cabbird::CabbirdUiFlatStyle();
-            ImGui::PushStyleColor(ImGuiCol_Button,
-                primary ? AccentColor() : (flat ? ThemeColor(theme.button) : ImVec4(0.0f, 0.0f, 0.0f, 0.07f)));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                primary ? (flat ? ThemeColor(theme.accent_hovered) : AccentColor())
-                        : (flat ? ThemeColor(theme.button_hovered) : ImVec4(0.0f, 0.0f, 0.0f, 0.12f)));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                primary ? ThemeColor(theme.accent_active)
-                        : (flat ? ThemeColor(theme.button_active) : ImVec4(0.0f, 0.0f, 0.0f, 0.18f)));
+        const auto draw_pill_button = [&](const std::string& label, const ImVec2 size,
+                                          const ImVec4& bg, const ImVec4& bg_hover,
+                                          const ImVec4& bg_active, const ImVec4& border,
+                                          const ImVec4& text_color, const bool draw_border) {
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, CapsuleRounding(size));
+            ImGui::PushStyleVar(
+                ImGuiStyleVar_FrameBorderSize, draw_border ? Scaled(1.0f) : 0.0f);
+            ImGui::PushStyleColor(ImGuiCol_Button, bg);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, bg_hover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, bg_active);
+            ImGui::PushStyleColor(ImGuiCol_Border, border);
             ImGui::PushStyleColor(ImGuiCol_Text, kClear);
-            const bool pressed = ImGui::Button(label.c_str(), button_size);
-            ImGui::PopStyleColor(4);
+            const bool pressed = ImGui::Button(label.c_str(), size);
+            ImGui::PopStyleColor(5);
+            ImGui::PopStyleVar(2);
             // Centre the visible glyphs rather than the font's ascent/descent box.
             ImFont* const font = ImGui::GetFont();
             const float font_size = ImGui::GetFontSize();
@@ -6447,30 +6599,84 @@ private:
                 }
                 advance += glyph->AdvanceX * font_scale;
             }
-            const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-            ImGui::GetWindowDrawList()->AddText(font, font_size,
-                ImVec2((min.x + max.x - ink_min.x - ink_max.x) * 0.5f,
-                    (min.y + max.y - ink_min.y - ink_max.y) * 0.5f),
-                ImGui::GetColorU32(primary ? ThemeColor(theme.inverse_text) : kNoticeInk),
-                label.c_str(), text_end);
+            if (ink_min.x <= ink_max.x) {
+                const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+                ImGui::GetWindowDrawList()->AddText(font, font_size,
+                    ImVec2((min.x + max.x - ink_min.x - ink_max.x) * 0.5f,
+                        (min.y + max.y - ink_min.y - ink_max.y) * 0.5f),
+                    ImGui::GetColorU32(text_color),
+                    label.c_str(), text_end);
+            }
             return pressed;
         };
-        if (notice_button(exit_label, false)) {
-            notice_agreed_ = false;
-            notice_popup_opened_ = false;
-            ImGui::CloseCurrentPopup();
-            if (plugins_.UiResources().CloseWindow(management_window_scope_, management_window_))
-                cabbird::SetHostUiMenusCollapsed(true);
+        const auto& theme = cabbird::CabbirdUiTheme();
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(prompt_text.data(), prompt_text.data() + prompt_text.size());
+        ImGui::PopTextWrapPos();
+        const float choice_width = stack_choices ? avail_width : three_col_width;
+        const ImVec2 choice_size(choice_width, choice_height);
+        for (std::size_t index = 0; index < kNoticeQuizChoices.size(); ++index) {
+            if (!stack_choices && index > 0) ImGui::SameLine(0.0f, choice_gap);
+            const NoticeQuizChoice choice = kNoticeQuizChoices[index];
+            const bool selected = notice_selected_choice_ == choice;
+            const bool correct = choice == NoticeQuizChoice::FreeOpenSource;
+            const std::string label = StableLabel(
+                NoticeQuizChoiceMessage(choice), NoticeQuizChoiceId(choice));
+            ImVec4 bg{0.0f, 0.0f, 0.0f, 0.055f};
+            ImVec4 bg_hover{0.0f, 0.0f, 0.0f, 0.105f};
+            ImVec4 bg_active{0.0f, 0.0f, 0.0f, 0.155f};
+            ImVec4 border{0.0f, 0.0f, 0.0f, 0.14f};
+            ImVec4 text_color = kNoticeInk;
+            bool draw_border = true;
+            if (selected && correct) {
+                bg = AccentColor();
+                bg_hover = AccentColor();
+                bg_active = ThemeColor(theme.accent_active);
+                border = kClear;
+                text_color = ThemeColor(theme.inverse_text);
+                draw_border = false;
+            } else if (selected) {
+                bg = ImVec4(kNoticeDangerInk.x, kNoticeDangerInk.y, kNoticeDangerInk.z, 0.14f);
+                bg_hover = ImVec4(kNoticeDangerInk.x, kNoticeDangerInk.y, kNoticeDangerInk.z, 0.20f);
+                bg_active = ImVec4(kNoticeDangerInk.x, kNoticeDangerInk.y, kNoticeDangerInk.z, 0.26f);
+                border = kNoticeDangerInk;
+                text_color = kNoticeDangerInk;
+            }
+            if (draw_pill_button(
+                    label, choice_size, bg, bg_hover, bg_active, border, text_color, draw_border)) {
+                notice_selected_choice_ = choice;
+            }
         }
-        ImGui::SameLine(0.0f, spacing);
-        ImGui::BeginDisabled(!notice_agreed_ || notice_document_ == nullptr);
-        if (notice_button(confirm_label, true)) {
+        if (wrong_selected) {
+            ImGui::PushStyleColor(ImGuiCol_Text, kNoticeDangerInk);
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(
+                wrong_hint_text.data(), wrong_hint_text.data() + wrong_hint_text.size());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+        }
+        const std::string confirm_label = StableLabel(
+            notice_scrolled_to_bottom_
+                ? cabbird::MessageId::NoticeConfirm
+                : cabbird::MessageId::NoticeScrollRequired,
+            "first-run-notice-confirm");
+        const float button_width = std::min(std::max(Scaled(160.0f),
+            ImGui::CalcTextSize(confirm_label.c_str(), nullptr, true).x + frame_padding),
+            std::max(1.0f, ImGui::GetContentRegionAvail().x));
+        const ImVec2 button_size(button_width, button_height);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+            std::max(0.0f, (ImGui::GetContentRegionAvail().x - button_width) * 0.5f));
+        const bool can_accept = notice_scrolled_to_bottom_ &&
+            notice_selected_choice_ == NoticeQuizChoice::FreeOpenSource &&
+            notice_document_ != nullptr;
+        ImGui::BeginDisabled(!can_accept);
+        if (draw_pill_button(confirm_label, button_size, AccentColor(), AccentColor(),
+                ThemeColor(theme.accent_active), kClear, ThemeColor(theme.inverse_text), false) &&
+            can_accept) {
             AcceptNotice();
-            notice_popup_opened_ = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndDisabled();
-        ImGui::PopStyleVar();
         if (footer_pushed) ImGui::PopFont();
         ImGui::PopStyleColor();
         ImGui::EndPopup();
@@ -7380,17 +7586,17 @@ private:
     }
 
     void FlushSettingsActions() {
-        std::optional<std::uint32_t> notice_version;
         std::optional<cabbird::PlatformSettingsApplyRequest> apply;
         std::optional<cabbird::PluginRepositoryConfig> repository_configure;
         std::optional<std::string> route;
+        std::optional<std::uint32_t> notice_scroll_version;
         std::optional<std::string> external_url;
         {
             std::scoped_lock operation_lock(operation_mutex_);
             apply.swap(pending_settings_apply_);
-            notice_version.swap(notice_accept_pending_);
             repository_configure.swap(pending_repository_configure_);
             route.swap(settings_route_to_record_);
+            notice_scroll_version.swap(notice_scroll_version_to_record_);
             external_url.swap(pending_external_url_);
         }
         if (!external_url) external_url = cabbird::ConsumeHostUiExternalUrlRequest();
@@ -7448,27 +7654,18 @@ private:
                     *repository_configure, std::move(submission)};
             }
         }
-        if (notice_version) {
-            // File I/O goes through the lifecycle domain and reports via the mailbox.
-            const auto mailbox = notice_accept_mailbox_;
-            const auto provider = diagnostics_.settings_record_notice;
-            const auto operation = [mailbox, provider, version = *notice_version] {
-                const bool stored = provider ? provider(version) : false;
-                std::scoped_lock lock(mailbox->mutex);
-                mailbox->result = stored;
-            };
-            std::uint32_t error = ERROR_SUCCESS;
-            if (submit) error = submit(operation);
-            else operation();
-            if (error != ERROR_SUCCESS) {
-                std::scoped_lock lock(mailbox->mutex);
-                mailbox->result = false;
-            }
-        }
         if (route && diagnostics_.settings_record_route) {
             const auto provider = diagnostics_.settings_record_route;
             const auto operation = [provider, route = *route] {
                 static_cast<void>(provider(route));
+            };
+            if (submit) static_cast<void>(submit(operation));
+            else operation();
+        }
+        if (notice_scroll_version && diagnostics_.settings_record_notice_scroll) {
+            const auto provider = diagnostics_.settings_record_notice_scroll;
+            const auto operation = [provider, version = *notice_scroll_version] {
+                static_cast<void>(provider(version));
             };
             if (submit) static_cast<void>(submit(operation));
             else operation();
@@ -7949,7 +8146,7 @@ private:
     std::jthread catalog_worker_;
     mutable std::mutex theme_mutex_;
     std::condition_variable_any theme_changed_;
-    cabbird::CabbirdUiPalette theme_requested_palette_{cabbird::CabbirdUiPalette::Windows};
+    cabbird::CabbirdUiPalette theme_requested_palette_{cabbird::CabbirdUiPalette::Naiwa};
     bool theme_reload_{true};
     bool theme_pick_request_{};
     bool theme_picker_running_{};
@@ -8018,6 +8215,7 @@ private:
     std::optional<cabbird::PlatformSettingsApplyRequest> pending_settings_apply_;
     std::optional<cabbird::PluginRepositoryConfig> pending_repository_configure_;
     std::optional<std::string> settings_route_to_record_;
+    std::optional<std::uint32_t> notice_scroll_version_to_record_;
     std::optional<Route> settings_pending_route_;
     std::optional<Route> settings_route_after_save_;
     std::vector<cabbird::PlatformSettingsValidationError> settings_validation_errors_;
@@ -8025,14 +8223,12 @@ private:
     bool settings_save_pending_{};
     bool settings_route_restored_{};
     bool notice_accepted_{};
-    bool notice_agreed_{};
-    bool notice_popup_opened_{};
     bool notice_revealed_{};
+    bool notice_body_layout_ready_{};
+    bool notice_scrolled_to_bottom_{};
+    std::optional<NoticeQuizChoice> notice_selected_choice_;
     // Notice document; null when the installation is missing it.
     std::shared_ptr<const cabbird::NoticeDocument> notice_document_;
-    std::optional<std::uint32_t> notice_accept_pending_;
-    std::shared_ptr<NoticeAcceptMailbox> notice_accept_mailbox_{
-        std::make_shared<NoticeAcceptMailbox>()};
     std::optional<std::string> pending_external_url_;
     bool settings_hotkey_capture_{};
     bool settings_hotkey_hide_all_{};
@@ -8168,6 +8364,7 @@ bool InitializePlatformUi(
             plugins, std::move(diagnostics), std::move(state), std::move(plugin_owner));
         if (!ui->Ready()) return false;
         g_platform_ui = std::move(ui);
+        cabbird::SetHostUiPluginDrawSuppressed(true);
     }
     return true;
 }
@@ -8288,6 +8485,7 @@ bool ShutdownPlatformUi() {
         g_platform_ui_state = *result.state;
         g_platform_ui.reset();
         g_platform_ui_shutdown_pending = false;
+        cabbird::SetHostUiPluginDrawSuppressed(false);
     }
     return true;
 }
@@ -8374,6 +8572,7 @@ void RunPlatform(
     bool cleanup_finished{};
     std::shared_ptr<std::mutex> plugin_mutex;
     auto retain_generation = [&]() noexcept {
+        plugins.ResetInput(InputResetReason::Explicit);
         if (host.window != nullptr) ShowWindow(host.window, SW_HIDE);
         RetainStandaloneHostOwner(host.plugin_owner);
         // The heap owner keeps g_window, the ImGui context and D3D interfaces
@@ -8390,6 +8589,7 @@ void RunPlatform(
     } guard;
     guard.cleanup = [&]() noexcept {
         if (cleanup_finished) return;
+        plugins.ResetInput(InputResetReason::Explicit);
         bool can_release = true;
         if (tick_callback_installed && adapter != nullptr) {
             const bool tick_drained = adapter->ClearTickCallback(std::chrono::seconds(5));
@@ -8506,7 +8706,18 @@ void RunPlatform(
         }
         host.attached = host.target != nullptr;
     }
+    // Match the embedded renderer: `Visible` collapses the management menu, not
+    // the overlay itself. An attached host stays up so plugin overlays (the
+    // status bar and other plugin chrome) keep drawing; the menu alone starts
+    // collapsed when `Visible` is off.
+    if (host.attached) host.visible = true;
     g_window = &host;
+    // A standalone (window-mode) host has no game frame behind the overlay
+    // swap chain: the back buffer is cleared to transparent, so glass
+    // refraction would sample transparent black and render every glass
+    // surface invisible. Force the solid fallback so the manager and plugin
+    // overlays (status bar) stay readable in window mode.
+    cabbird::glass::SetReduceTransparency(true);
 
     class_registered = RegisterClassExW(&window_class) != 0;
     const DWORD extended_style = host.attached ? WS_EX_TOOLWINDOW : WS_EX_APPWINDOW;
@@ -8549,7 +8760,8 @@ void RunPlatform(
         std::ofstream log(root / L"cabbird-platform.log", std::ios::app);
         log << "pid=" << GetCurrentProcessId() << " window=" << host.window
             << " attached=" << (host.attached ? 1 : 0) << " target=" << host.target
-            << " alphaComposited=" << (alpha_composited ? 1 : 0) << '\n';
+            << " alphaComposited=" << (alpha_composited ? 1 : 0)
+            << " inputSource=foreground-async-poll\n";
     }
 
     IMGUI_CHECKVERSION();
@@ -8625,9 +8837,9 @@ void RunPlatform(
         plugin_service_published = true;
         plugins.SetUiService(cabbird::HostUiServiceTable());
     }
-    // Match the embedded renderer: the native host remains available while
-    // Insert collapses the management and plugin surfaces into their chrome.
-    cabbird::SetHostUiMenusCollapsed(false);
+    // Match the embedded renderer: `Visible` starts the management menu
+    // collapsed, never hidden; the overlay keeps drawing behind it.
+    cabbird::SetHostUiMenusCollapsed(!config.platform_visible);
     if (host.attached) PlaceAttachedWindow(host);
     ShowWindow(host.window, host.visible ? (host.attached ? SW_SHOWNOACTIVATE : SW_SHOWDEFAULT) : SW_HIDE);
     UpdateWindow(host.window);
@@ -8664,37 +8876,30 @@ void RunPlatform(
         const bool recording_hotkey = PlatformUiCapturingHotkey();
         host.menu_hotkey.Configure(host.toggle_key, toggle_state);
         host.hide_all_hotkey.Configure(host.hide_all_key, hide_all_state);
-        if (host.hide_all_hotkey.Consume(recording_hotkey, menu_focus, hide_all_state, host_window_focused) &&
+        if (host.hide_all_hotkey.Consume(recording_hotkey, menu_focus, hide_all_state) &&
             host.hide_all_key != host.toggle_key) {
             cabbird::SetHostUiAllHidden(!cabbird::HostUiAllHidden());
         }
-        if (host.menu_hotkey.Consume(recording_hotkey, menu_focus, toggle_state, host_window_focused)) {
+        if (host.menu_hotkey.Consume(recording_hotkey, menu_focus, toggle_state) &&
+            !cabbird::HostUiPluginDrawSuppressed()) {
             if (!host.attached) {
                 // A desktop host remains reachable through its taskbar entry.
                 // Hiding it would make this focus-gated hotkey unable to reveal it.
                 cabbird::SetHostUiMenusCollapsed(false);
                 ShowWindow(host.window, SW_MINIMIZE);
-            } else if (!host.visible) {
-                host.visible = true;
-                if (host.attached) PlaceAttachedWindow(host);
-                ShowWindow(host.window, host.attached ? SW_SHOWNOACTIVATE : SW_SHOW);
-                cabbird::SetHostUiMenusCollapsed(false);
-                // The shell's own close button marks the management window
-                // closed and that state is persisted, so without reopening it
-                // here the hotkey would show an empty window forever -- in this
-                // session and in every later one.
-                static_cast<void>(RevealPlatformUi());
-            } else if (!cabbird::HostUiMenusCollapsed()) {
-                cabbird::SetHostUiMenusCollapsed(true);
             } else {
-                // Third state: the window is up but collapsed, so the only thing
-                // left on screen is its own opaque background sitting over the
-                // game. This used to be a dead end -- the hotkey could collapse
-                // the menus but never take the window back down, so the window
-                // stayed on top of the game until it was closed by hand. The
-                // hotkey now completes the cycle.
-                host.visible = false;
-                ShowWindow(host.window, SW_HIDE);
+                // Match the embedded renderer: the overlay stays up and Insert
+                // only collapses or expands the management menu.
+                const bool expanding = cabbird::HostUiMenusCollapsed();
+                cabbird::SetHostUiMenusCollapsed(!expanding);
+                if (expanding) {
+                    host.visible = true;
+                    PlaceAttachedWindow(host);
+                    ShowWindow(host.window, SW_SHOWNOACTIVATE);
+                    // Reopen the shell so the hotkey can bring a closed
+                    // management window back in this session and later ones.
+                    static_cast<void>(RevealPlatformUi());
+                }
             }
         }
         if (ApplyHostUiManagementExpansionRequest() && !host.visible) {
@@ -8702,9 +8907,21 @@ void RunPlatform(
             if (host.attached) PlaceAttachedWindow(host);
             ShowWindow(host.window, host.attached ? SW_SHOWNOACTIVATE : SW_SHOW);
         }
+        // Publish before maintenance/GameUpdate and every rendering early exit.
+        // InputService owns edge detection and dispatches callbacks through the
+        // existing generation-scoped dispatcher, independently of plugin Draw.
+        const InputFrameState input_frame = PollPlatformInput(host, menu_focus);
+        if (host.input_focused && !menu_focus) {
+            plugins.ResetInput(InputResetReason::FocusLost);
+        } else {
+            plugins.PublishInputFrame(input_frame, CurrentPlatformUiCapture(host, menu_focus));
+        }
+        host.input_focused = menu_focus;
         const auto now = std::chrono::steady_clock::now();
         const double delta = std::chrono::duration<double>(now - previous).count();
         previous = now;
+        // Input is independent of menu visibility, including Hide All. Otherwise
+        // movement plugins see a permanent zero direction in standalone mode.
         {
             std::scoped_lock lock(*plugin_mutex);
             if (!plugins.PluginLoadStepInProgress()) {
@@ -8716,11 +8933,6 @@ void RunPlatform(
         if (io.WantSaveIniSettings) SaveStandaloneImGuiSettings(root);
         if (host.attached && !IsWindow(host.target)) running = false;
         if (host.visible && host.attached && !IsIconic(host.target)) PlaceAttachedWindow(host);
-        if (cabbird::HostUiAllHidden()) {
-            UpdateHostWindowRegion(host);
-            Sleep(10);
-            continue;
-        }
         if (!host.visible || IsIconic(host.window) || (host.attached && IsIconic(host.target))) {
             Sleep(50);
             continue;
@@ -8738,11 +8950,15 @@ void RunPlatform(
         }
         ImGui::NewFrame();
         cabbird::PrepareHostUiFrame();
+        plugins.PublishUiCapture(CurrentPlatformUiCapture(host, menu_focus));
         {
             std::scoped_lock lock(*plugin_mutex);
             DrawPlatformUi();
-            if (!cabbird::HostUiPluginDrawSuppressed()) plugins.Draw(ImGui::GetCurrentContext());
+            if (!cabbird::HostUiPluginDrawSuppressed()) {
+                plugins.Draw(ImGui::GetCurrentContext(), cabbird::HostUiAllHidden());
+            }
         }
+        plugins.PublishUiCapture(CurrentPlatformUiCapture(host, menu_focus));
         ImGui::Render();
         cabbird::glass::PrepareDrawData(ImGui::GetDrawData());
         UpdateHostWindowRegion(host);
@@ -8757,6 +8973,7 @@ void RunPlatform(
         FlushPlatformUiActions();
     }
 
+    plugins.ResetInput(InputResetReason::Explicit);
     if (FAILED(present_error)) {
         std::ofstream(root / L"cabbird-platform.log", std::ios::app)
             << "standalone presentation failed; stopping UI: "

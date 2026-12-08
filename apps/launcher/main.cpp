@@ -5,7 +5,6 @@
 #include "cabbird/cabbird_ui_theme.hpp"
 #include "cabbird/liquid_glass.hpp"
 #include "cabbird/runtime_launch.hpp"
-#include "cabbird/runtime_recovery.hpp"
 #include "cabbird/ui_resource_decoder.hpp"
 #include "cabbird/platform_ui_layout.hpp"
 #include "cabbird/config.hpp"
@@ -63,6 +62,12 @@ using Microsoft::WRL::ComPtr;
 constexpr int kLogoResourceId = 101;
 constexpr int kIconResourceId = 201;
 constexpr float kCaptionHeight = 64.0f;
+// Anomaly's shell canvas and transparent band for the launcher's sticker.
+constexpr float kLauncherCanvasWidth = 1280.0f;
+constexpr float kLauncherCanvasHeight = 860.0f;
+// naiwa.launcher.json places the first opaque sticker row 63.28 px above
+// the canvas; six more pixels keep its top off the window border.
+constexpr float kLauncherBandTop = 69.3f;
 constexpr float kModeHeight = 76.0f;
 constexpr float kLaunchActionRowBottom = 82.0f;
 constexpr float kLaunchActionRowHeight = 62.0f;
@@ -173,8 +178,6 @@ struct LauncherSnapshot final {
     std::filesystem::path game_directory;
     std::filesystem::path launcher_executable;
     bool launcher_executable_approved{};
-    std::optional<cabbird::RuntimeRecoveryState> recovery;
-    std::string recovery_message;
     std::vector<cabbird::launcher::AttachableProcess> processes;
     DWORD attached_process{};
     bool core_available{};
@@ -183,7 +186,7 @@ struct LauncherSnapshot final {
     std::string runtime_version;
     std::string runtime_message;
     std::uint32_t toggle_key{VK_INSERT};
-    std::string theme{"windows"};
+    std::string theme{"naiwa"};
     std::string language{"auto"};
     cabbird::launcher::LauncherThemeArtwork artwork;
     unitymem::CabbirdUiCustomColors custom_colors;
@@ -781,20 +784,11 @@ public:
             ReconcileRelatedPathsImpl(client);
             const auto saved = PersistConfigurationImpl();
             RefreshHotkeyImpl();
-            RefreshRecoveryImpl();
             RefreshProcessesImpl(ProcessAnnounce::Never);
             if (!saved.Ok()) {
                 PublishMessage(cabbird::MessageId::LauncherStatusUnexpectedFailure,
                     MessageKind::Error, saved.message);
             }
-        });
-    }
-
-    void RestoreRecovery(cabbird::RuntimeRecoveryAxis axis) {
-        Queue(cabbird::MessageId::LauncherStatusRestoringRecovery, [this, axis] {
-            const auto runtime_root = GameDirectory() / L"Cabbird";
-            cabbird::RuntimeRecoveryStore store(runtime_root);
-            PublishRecovery(store.Restore(axis), true);
         });
     }
 
@@ -812,7 +806,6 @@ public:
                 ReconcileRelatedPathsImpl(client);
                 saved = PersistConfigurationImpl();
                 RefreshHotkeyImpl();
-                RefreshRecoveryImpl();
             }
             RefreshProcessesImpl();
             if (!saved.Ok()) {
@@ -878,14 +871,11 @@ public:
             state_.launcher_executable_approved = selected.launcher_executable_approved;
             state_.processes.clear();
             state_.attached_process = 0;
-            state_.recovery.reset();
-            state_.recovery_message.clear();
         }
         Queue(cabbird::MessageId::LauncherStatusScanningLocal, [this, client] {
             ReconcileRelatedPathsImpl(client);
             const auto saved = PersistConfigurationImpl();
             RefreshHotkeyImpl();
-            RefreshRecoveryImpl();
             RefreshProcessesImpl();
             if (!saved.Ok()) {
                 PublishMessage(cabbird::MessageId::LauncherStatusUnexpectedFailure,
@@ -1567,45 +1557,6 @@ private:
         }
     }
 
-    void RefreshRecoveryImpl() {
-        const auto runtime_root = GameDirectory() / L"Cabbird";
-        std::error_code error;
-        if (!std::filesystem::is_directory(runtime_root, error) || error) {
-            std::scoped_lock lock(state_mutex_);
-            state_.recovery.reset();
-            state_.recovery_message.clear();
-            return;
-        }
-        cabbird::RuntimeRecoveryStore store(runtime_root);
-        PublishRecovery(store.Load(), false);
-    }
-
-    void PublishRecovery(cabbird::RuntimeRecoveryResult result, bool announce) {
-        std::scoped_lock lock(state_mutex_);
-        if (result.Ok()) {
-            state_.recovery = std::move(result.state);
-            state_.recovery_message.clear();
-            if (announce) {
-                state_.message = MakeLauncherMessage(
-                    cabbird::MessageId::LauncherStatusRecoveryRestored);
-                state_.message_kind = MessageKind::Success;
-            }
-            return;
-        }
-        state_.recovery.reset();
-        if (result.error == cabbird::RuntimeRecoveryError::StateUnavailable) {
-            state_.recovery_message.clear();
-            return;
-        }
-        state_.recovery_message = std::move(result.message);
-        if (announce) {
-            state_.message = MakeLauncherMessage(
-                cabbird::MessageId::LauncherStatusRecoveryRestoreFailed, {},
-                state_.recovery_message);
-            state_.message_kind = MessageKind::Error;
-        }
-    }
-
     void InitializePathsImpl() {
         cabbird::launcher::RemoveUpdateLeftovers(payload_root_);
         const auto loaded = cabbird::launcher::LoadLauncherConfiguration(configuration_path_);
@@ -1672,7 +1623,6 @@ private:
             std::scoped_lock lock(state_mutex_);
             state_.theme_layout = std::move(theme);
         }
-        RefreshRecoveryImpl();
         RefreshProcessesImpl();
         StartTelemetryImpl();
         if (!saved.Ok()) {
@@ -1945,6 +1895,21 @@ ImVec2 Scale(float x, float y) noexcept {
     return ImVec2(Scale(x), Scale(y));
 }
 
+void AdjustLauncherStartupPosition(HWND window) noexcept {
+    // Apply Anomaly's canvas centering to every palette, including Naiwa.
+    // Later theme changes keep the position the user chose for this window.
+    RECT bounds{};
+    if (!GetWindowRect(window, &bounds)) return;
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    const int band_top = static_cast<int>(Scale(kLauncherBandTop));
+    const int canvas_height = bounds.bottom - bounds.top - band_top;
+    const int window_y = (std::max)(monitor.rcWork.top,
+        monitor.rcWork.top + (monitor.rcWork.bottom - monitor.rcWork.top - canvas_height) / 2 - band_top);
+    static_cast<void>(SetWindowPos(window, nullptr, bounds.left, window_y, 0, 0,
+        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER));
+}
+
 float ButtonHeight(float logical_height) noexcept {
     return (std::max)(Scale(logical_height), ImGui::GetFrameHeight());
 }
@@ -2075,48 +2040,118 @@ void UploadLauncherTheme(Graphics& graphics, const std::shared_ptr<const Launche
     graphics.redraw_required = true;
 }
 
-void DrawLauncherThemeImages(Graphics& graphics, const std::shared_ptr<const LauncherTheme>& theme,
+void DrawLauncherThemeImages(
+    Graphics& graphics, const std::shared_ptr<const LauncherTheme>& theme,
     const ImVec2 origin, const ImVec2 size, const bool front) {
     if (theme == nullptr) return;
-    auto* list = front ? ImGui::GetForegroundDrawList() : ImGui::GetWindowDrawList();
-    const auto tint = [](const cabbird::CabbirdUiColor color, const float alpha) {
-        return ImGui::GetColorU32(ImVec4(color.red, color.green, color.blue, color.alpha * alpha));
-    };
-    list->PushClipRect(origin, {origin.x + size.x, origin.y + size.y}, true);
     const auto& layout = theme->layout;
-    if (!front && theme->HasBackground() && graphics.theme_background != nullptr) {
-        const auto placement = cabbird::ComputePlatformUiBackgroundPlacement(layout.background.mode,
-            static_cast<float>(theme->background.width), static_cast<float>(theme->background.height),
+    const auto tint = [](const cabbird::CabbirdUiColor& color, const float alpha) {
+        return ImGui::ColorConvertFloat4ToU32(
+            ImVec4(color.red, color.green, color.blue, color.alpha * alpha));
+    };
+    ImDrawList* const list = front ? ImGui::GetForegroundDrawList()
+                                   : ImGui::GetWindowDrawList();
+    if (list == nullptr) return;
+    // The wallpaper and the veil are the shell's own body and stop at its edges, so nothing paints
+    // past the canvas and the window's corners stay transparent.
+    list->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+    const float body_rounding = ImGui::GetStyle().WindowRounding;
+    if (!front) {
+        // The window contributes no body of its own: it has no redirection bitmap, and
+        // every panel fill is empty while a theme is active. The shell therefore paints
+        // its own opaque base first -- the layer the in-game shell gets for free from
+        // its opaque window. Without it the veil would composite against the desktop
+        // instead of against the surface colour, and whatever sits behind the launcher
+        // would show through the window.
+        list->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y),
+            tint(cabbird::CabbirdUiSurfaceColor(), 1.0f), body_rounding);
+    }
+    if (!front && graphics.theme_background != nullptr &&
+        theme->background.width != 0 && theme->background.height != 0) {
+        const auto placement = cabbird::ComputePlatformUiBackgroundPlacement(
+            layout.background.mode,
+            static_cast<float>(theme->background.width),
+            static_cast<float>(theme->background.height),
             origin.x, origin.y, size.x, size.y);
         if (placement.Visible()) {
-            const bool covers_body = placement.x <= origin.x && placement.y <= origin.y &&
-                placement.x + placement.width >= origin.x + size.x &&
-                placement.y + placement.height >= origin.y + size.y;
-            list->AddImageRounded(reinterpret_cast<ImTextureID>(graphics.theme_background.Get()),
-                {placement.x, placement.y}, {placement.x + placement.width, placement.y + placement.height},
-                {placement.uv0_x, placement.uv0_y}, {placement.uv1_x, placement.uv1_y},
-                tint(layout.background.tint, layout.background.opacity), covers_body ? Scale(20.0f) : 0.0f);
+            const bool covers_body = placement.x <= origin.x + 0.5f &&
+                placement.y <= origin.y + 0.5f &&
+                placement.x + placement.width >= origin.x + size.x - 0.5f &&
+                placement.y + placement.height >= origin.y + size.y - 0.5f;
+            list->AddImageRounded(
+                static_cast<ImTextureID>(
+                    reinterpret_cast<std::uintptr_t>(graphics.theme_background.Get())),
+                ImVec2(placement.x, placement.y),
+                ImVec2(placement.x + placement.width, placement.y + placement.height),
+                ImVec2(placement.uv0_x, placement.uv0_y),
+                ImVec2(placement.uv1_x, placement.uv1_y),
+                tint(layout.background.tint, layout.background.opacity),
+                covers_body ? body_rounding : 0.0f);
         }
-        list->AddRectFilled(origin, {origin.x + size.x, origin.y + size.y},
-            tint(cabbird::CabbirdUiSurfaceColor(), layout.surface_opacity), Scale(20.0f));
     }
-    for (std::size_t index = 0; index < layout.stickers.size() && index < graphics.theme_stickers.size(); ++index) {
+    // The shell paints one translucent veil between its wallpaper and its
+    // stickers and leaves every panel fill empty while a theme is active, so the
+    // launcher has to paint that same veil: without it nothing stands in for the
+    // panels and the window loses its palette instead of showing the theme.
+    if (!front) {
+        const bool wallpaper = graphics.theme_background != nullptr &&
+            layout.background.mode != cabbird::PlatformUiBackgroundMode::Disabled;
+        const float veil_alpha =
+            wallpaper ? cabbird::GetCabbirdUiSurfaceAlpha() : 1.0f;
+        if (veil_alpha > 0.0f) {
+            list->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y),
+                tint(cabbird::CabbirdUiSurfaceColor(), veil_alpha), body_rounding);
+        }
+    }
+    list->PopClipRect();
+    // Stickers, unlike the body, are meant to spill: the root window's own clip rect is inset by its
+    // padding, which would slice off whatever lies past the canvas and leave the plain surface
+    // showing instead. This is what lets a sticker reach the canvas edge.
+    list->PushClipRect(
+        ImVec2(-8192.0f, -8192.0f), ImVec2(8192.0f, 8192.0f), false);
+    if (front) {
+        list->PushClipRect(
+            origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+    }
+    for (std::size_t index = 0;
+         index < layout.stickers.size() && index < graphics.theme_stickers.size();
+         ++index) {
         const auto& sticker = layout.stickers[index];
-        if ((sticker.layer == cabbird::PlatformUiStickerLayer::Front) != front ||
-            graphics.theme_stickers[index] == nullptr) continue;
-        auto fitted = sticker;
+        if ((sticker.layer == cabbird::PlatformUiStickerLayer::Front) != front) continue;
+        if (graphics.theme_stickers[index] == nullptr) continue;
+        const ImVec2 image_size = ImVec2(static_cast<float>(theme->stickers[index].width),
+            static_cast<float>(theme->stickers[index].height));
+        // The layout stores a width and a height for every sticker, both
+        // normalised to a viewport the launcher does not share. Using both scales
+        // the two axes independently, which stretches the artwork. Keeping only
+        // the width lets the placement derive the height from the image's own
+        // aspect, so a sticker keeps the proportions it has in the shell.
+        cabbird::PlatformUiSticker fitted = sticker;
         if (fitted.width > 0.0f && fitted.height > 0.0f) fitted.height = 0.0f;
-        const auto& image = theme->stickers[index];
-        const auto placement = cabbird::ComputePlatformUiStickerPlacement(fitted,
-            static_cast<float>(image.width), static_cast<float>(image.height), size.x, size.y);
+        const auto placement = cabbird::ComputePlatformUiStickerPlacement(
+            fitted, image_size.x, image_size.y, size.x, size.y);
         if (!placement.Visible()) continue;
+        const ImTextureID texture = static_cast<ImTextureID>(
+            reinterpret_cast<std::uintptr_t>(graphics.theme_stickers[index].Get()));
+        const ImU32 color = tint(sticker.tint, sticker.opacity);
+        const ImVec2 position(origin.x + placement.x, origin.y + placement.y);
+        if (placement.rotation == 0.0f) {
+            list->AddImage(texture, position,
+                ImVec2(position.x + placement.width, position.y + placement.height),
+                ImVec2(placement.uv0_x, placement.uv0_y),
+                ImVec2(placement.uv1_x, placement.uv1_y), color);
+            continue;
+        }
         const auto quad = cabbird::ComputePlatformUiImageQuad(placement);
-        list->AddImageQuad(reinterpret_cast<ImTextureID>(graphics.theme_stickers[index].Get()),
-            {origin.x + quad.x[0], origin.y + quad.y[0]}, {origin.x + quad.x[1], origin.y + quad.y[1]},
-            {origin.x + quad.x[2], origin.y + quad.y[2]}, {origin.x + quad.x[3], origin.y + quad.y[3]},
-            {quad.u[0], quad.v[0]}, {quad.u[1], quad.v[1]}, {quad.u[2], quad.v[2]}, {quad.u[3], quad.v[3]},
-            tint(sticker.tint, sticker.opacity));
+        list->AddImageQuad(texture,
+            ImVec2(origin.x + quad.x[0], origin.y + quad.y[0]),
+            ImVec2(origin.x + quad.x[1], origin.y + quad.y[1]),
+            ImVec2(origin.x + quad.x[2], origin.y + quad.y[2]),
+            ImVec2(origin.x + quad.x[3], origin.y + quad.y[3]),
+            ImVec2(quad.u[0], quad.v[0]), ImVec2(quad.u[1], quad.v[1]),
+            ImVec2(quad.u[2], quad.v[2]), ImVec2(quad.u[3], quad.v[3]), color);
     }
+    if (front) list->PopClipRect();
     list->PopClipRect();
 }
 
@@ -2131,7 +2166,8 @@ LRESULT WINAPI WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         RECT client{};
         const bool in_client = ScreenToClient(window, &point) && GetClientRect(window, &client);
-        const bool caption_control = in_client && point.y >= 0 && point.y < Scale(kCaptionHeight) &&
+        const bool caption_control = in_client && point.y >= Scale(kLauncherBandTop) &&
+            point.y < Scale(kLauncherBandTop) + Scale(kCaptionHeight) &&
             point.x >= client.right - Scale(98.0f);
         return cabbird::launcher::FrameHitTest(window, lparam, caption_control);
     }
@@ -2162,7 +2198,8 @@ LRESULT WINAPI WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
         cabbird::launcher::ConstrainMaximizedToWorkArea(window, *limits);
         limits->ptMinTrackSize = {
-            static_cast<LONG>(Scale(720.0f)), static_cast<LONG>(Scale(560.0f))};
+            static_cast<LONG>(Scale(720.0f)),
+            static_cast<LONG>(Scale(560.0f) + Scale(kLauncherBandTop))};
         return 0;
     }
     case WM_SYSCOMMAND:
@@ -2411,7 +2448,6 @@ struct LauncherActions final {
     std::function<void(const std::string&, int)> set_background;
     std::function<void(std::filesystem::path)> import_background;
     std::function<void(float)> set_surface_opacity;
-    std::function<void(cabbird::RuntimeRecoveryAxis)> restore_recovery;
 };
 
 LauncherActions ActionsFor(LauncherController& controller) {
@@ -2433,8 +2469,7 @@ LauncherActions ActionsFor(LauncherController& controller) {
         [&controller](int limit) { controller.SetFrameRateLimit(limit); },
         [&controller](const std::string& path, int mode) { controller.SetBackground(path, mode); },
         [&controller](std::filesystem::path path) { controller.ImportBackground(std::move(path)); },
-        [&controller](float opacity) { controller.SetSurfaceOpacity(opacity); },
-        [&controller](cabbird::RuntimeRecoveryAxis axis) { controller.RestoreRecovery(axis); }};
+        [&controller](float opacity) { controller.SetSurfaceOpacity(opacity); }};
 }
 
 void DrawLauncherTitleBar(HWND window, Graphics& graphics) {
@@ -2589,34 +2624,6 @@ void DrawLauncherPaths(HWND window, const LauncherActions& actions,
     }
 }
 
-void DrawRecoveryState(const LauncherActions& actions, const LauncherSnapshot& snapshot,
-    const cabbird::Translator& translator) {
-    const bool active = snapshot.recovery && snapshot.recovery->safe_mode.Active();
-    if (!active && snapshot.recovery_message.empty()) return;
-    ImGui::Dummy(Scale(0.0f, 12.0f));
-    ImGui::Separator();
-    ImGui::Dummy(Scale(0.0f, 8.0f));
-    ImGui::TextColored(LauncherMutedInk(), "%s", Text(translator, cabbird::MessageId::LauncherSectionRecovery));
-    if (!snapshot.recovery_message.empty()) {
-        ImGui::TextWrapped("%s", snapshot.recovery_message.c_str());
-        return;
-    }
-    const auto& safe = snapshot.recovery->safe_mode;
-    ImGui::TextColored(ThemeColor(unitymem::CabbirdUiTheme().warning), "%s",
-        Text(translator, cabbird::MessageId::LauncherRecoverySafeModeActive));
-    if (!safe.reason.empty()) ImGui::TextWrapped("%s", safe.reason.c_str());
-    const auto row = [&](bool visible, const char* id, cabbird::MessageId label, cabbird::RuntimeRecoveryAxis axis) {
-        if (!visible) return;
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(Text(translator, label));
-        ImGui::SameLine(ImGui::GetContentRegionMax().x - Scale(140.0f));
-        const auto caption = StableLabel(translator, cabbird::MessageId::LauncherRecoveryRestore, id);
-        if (LauncherChip(caption.c_str(), Scale(140.0f, 38.0f), !snapshot.busy)) actions.restore_recovery(axis);
-    };
-    row(safe.minimal_core, "restore-minimal-core", cabbird::MessageId::LauncherRecoveryMinimalCore, cabbird::RuntimeRecoveryAxis::MinimalCore);
-    row(safe.third_party_plugins_suspended, "restore-third-party", cabbird::MessageId::LauncherRecoveryThirdPartyPlugins, cabbird::RuntimeRecoveryAxis::ThirdPartyPlugins);
-    row(safe.profile_overrides_suspended, "restore-profiles", cabbird::MessageId::LauncherRecoveryProfileOverrides, cabbird::RuntimeRecoveryAxis::ProfileOverrides);
-}
-
 void DrawStartupSettings(const LauncherSnapshot& snapshot,
     const cabbird::Translator& translator) {
     ImGui::TextColored(LauncherMutedInk(), "%s", Text(translator, cabbird::MessageId::LauncherSectionSettings));
@@ -2714,6 +2721,7 @@ void DrawAppearanceSettings(const LauncherActions& actions, const LauncherSnapsh
     ImGui::TextColored(LauncherMutedInk(), "%s", Text(translator, cabbird::MessageId::LauncherAppearance));
     ImGui::TextUnformatted(Text(translator, cabbird::MessageId::SettingsPalette));
     const std::array labels{
+        Text(translator, cabbird::MessageId::SettingsPaletteNaiwa),
         Text(translator, cabbird::MessageId::SettingsPaletteMoss),
         Text(translator, cabbird::MessageId::SettingsPaletteAurora),
         Text(translator, cabbird::MessageId::SettingsPaletteEmber),
@@ -2721,12 +2729,12 @@ void DrawAppearanceSettings(const LauncherActions& actions, const LauncherSnapsh
         Text(translator, cabbird::MessageId::SettingsPaletteWindows),
         "CabbirdHub",
         Text(translator, cabbird::MessageId::SettingsPaletteCustom)};
-    constexpr std::array<std::string_view, 7> themes{"moss", "aurora", "ember", "paper", "windows", "cabbirdhub", "custom"};
+    constexpr std::array<std::string_view, 8> themes{"naiwa", "moss", "aurora", "ember", "paper", "windows", "cabbirdhub", "custom"};
     const auto found = std::ranges::find(themes, snapshot.theme);
-    int selected = found == themes.end() ? 4 : static_cast<int>(found - themes.begin());
+    int selected = found == themes.end() ? 0 : static_cast<int>(found - themes.begin());
     cabbird::glass::SegmentedOptions options;
     options.height = 46.0f; options.padding_x = 20.0f; options.scale = g_launcher_dpi_scale;
-    if (snapshot.busy) options.disabled_mask = 0x7f;
+    if (snapshot.busy) options.disabled_mask = (1U << themes.size()) - 1U;
     if (cabbird::glass::SegmentedControl("launcher-theme", labels, selected, options))
         actions.set_theme(std::string(themes[static_cast<std::size_t>(selected)]));
     if (snapshot.theme == "custom") {
@@ -3440,7 +3448,6 @@ void DrawSettingsMode(HWND window, const LauncherActions& actions, const Launche
     DrawStartupSettings(snapshot, translator);
     DrawUpdateSettings(actions, snapshot, translator);
     DrawAboutSettings(translator);
-    DrawRecoveryState(actions, snapshot, translator);
 }
 
 void DrawLauncher(HWND window, Graphics& graphics, const LauncherSnapshot& snapshot,
@@ -3449,6 +3456,9 @@ void DrawLauncher(HWND window, Graphics& graphics, const LauncherSnapshot& snaps
         if (const auto captured = CaptureLauncherHotkey()) actions.set_toggle_key(*captured);
     }
     const auto wanted_palette = unitymem::ParseCabbirdUiPalette(snapshot.theme);
+    if (graphics.theme_revision == 0 && snapshot.theme_layout != nullptr) {
+        AdjustLauncherStartupPosition(window);
+    }
     UploadLauncherTheme(graphics, snapshot.theme_layout);
     const float surface_alpha = snapshot.theme_layout != nullptr && snapshot.theme_layout->HasBackground() &&
             graphics.theme_background != nullptr ? snapshot.theme_layout->layout.surface_opacity : 1.0f;
@@ -3463,15 +3473,20 @@ void DrawLauncher(HWND window, Graphics& graphics, const LauncherSnapshot& snaps
         graphics.redraw_required = true;
     }
     const auto& io = ImGui::GetIO();
-    ImGui::SetNextWindowPos({0.0f, 0.0f}); ImGui::SetNextWindowSize(io.DisplaySize);
+    // Anomaly's canvas excludes the transparent band where the sticker overhangs.
+    const float band_top = Scale(kLauncherBandTop);
+    ImGui::SetNextWindowPos(ImVec2(0.0f, band_top));
+    ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, io.DisplaySize.y - band_top));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
     ImGui::Begin("CabbirdLauncherRoot", nullptr,
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
         ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground);
     const ImVec2 origin = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
-    ImGui::GetWindowDrawList()->AddRectFilled(origin, {origin.x + size.x, origin.y + size.y},
-        ImGui::GetColorU32(ThemeColor(cabbird::CabbirdUiSurfaceColor())), Scale(20.0f));
+    if (snapshot.theme_layout == nullptr) {
+        ImGui::GetWindowDrawList()->AddRectFilled(origin, {origin.x + size.x, origin.y + size.y},
+            ImGui::GetColorU32(ThemeColor(cabbird::CabbirdUiSurfaceColor())), Scale(20.0f));
+    }
     DrawLauncherThemeImages(graphics, snapshot.theme_layout, origin, size, false);
     cabbird::glass::CaptureBackdrop(ImGui::GetWindowDrawList());
     DrawLauncherTitleBar(window, graphics);
@@ -3605,8 +3620,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int) {
     if (GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY), &monitor)) work = monitor.rcWork;
     const int work_width = std::max(1L, work.right - work.left);
     const int work_height = std::max(1L, work.bottom - work.top);
-    const int initial_width = std::min(work_width, static_cast<int>(Scale(1280.0f)));
-    const int initial_height = std::min(work_height, static_cast<int>(Scale(860.0f)));
+    const int initial_width = std::min(work_width, static_cast<int>(Scale(kLauncherCanvasWidth)));
+    const int initial_height = std::min(work_height,
+        static_cast<int>(Scale(kLauncherCanvasHeight) + Scale(kLauncherBandTop)));
     const int initial_x = work.left + (work_width - initial_width) / 2;
     const int initial_y = work.top + (work_height - initial_height) / 2;
     const HWND window = CreateWindowExW(

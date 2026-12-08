@@ -156,6 +156,7 @@ set(CABBIRD_PORTED_SOURCES
       src/game/unity/dispatch_tick_hook.cpp
       src/game/unity/unity_build_profile.cpp
       src/game/unity/unity_metadata.cpp
+      src/game/unity/unity_method_hook.cpp
     src/plugin/semver.cpp
     src/plugin/plugin_package.cpp
     src/repository/artifact_crypto.cpp
@@ -213,8 +214,6 @@ set(CABBIRD_PORTED_SOURCES
     src/repository/safe_zip.cpp
     src/diagnostics/pipe_server.cpp
     src/diagnostics/diagnostic_pipe_service.cpp
-    src/diagnostics/runtime_recovery.cpp
-    src/diagnostics/runtime_crash_coordinator.cpp
     src/diagnostics/analyzer.cpp
     src/launcher/configuration.cpp
 )

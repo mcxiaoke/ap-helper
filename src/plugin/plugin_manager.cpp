@@ -1726,6 +1726,7 @@ struct PluginServiceContext {
     CabbirdSignatureServiceV2 signature_v2{};
     CabbirdSignatureServiceV3 signature_v3{};
     CabbirdHookServiceV1 hook{};
+    CabbirdUnityMethodHookServiceV1 method_hook{};
     CabbirdPatchServiceV1 patch{};
     const CabbirdUiServiceV1* ui{};
     cabbird::UiResourceRegistry* ui_resources{};
@@ -3061,6 +3062,28 @@ CabbirdStatusV1 CABBIRD_CALL CreateHookV1(
     });
 }
 
+CabbirdStatusV1 CABBIRD_CALL CreateUnityMethodHookV1(
+    void* user, const CabbirdUnityMethodHookRequestV1* request, CabbirdUnityMethodHookInfoV1* info) {
+    return InvokeScopedPlatform(user, [&](PluginServiceContext& context) {
+        return context.platform->CreateUnityMethodHook(ScopedPlatformOwner(context), request, info);
+    });
+}
+CabbirdStatusV1 CABBIRD_CALL RefreshUnityMethodHookV1(void* user, CabbirdGenerationHandleV1 handle) {
+    return InvokeScopedPlatform(user, [&](PluginServiceContext& context) {
+        return context.platform->RefreshUnityMethodHook(ScopedPlatformOwner(context), handle);
+    });
+}
+
+CabbirdStatusV1 CABBIRD_CALL WithUnityMethodHookRuntimeV1(
+    void* user, CabbirdGenerationHandleV1 lease, CabbirdIl2CppCallbackV2 callback, void* callback_user) {
+    auto* context = static_cast<PluginServiceContext*>(user);
+    if (!ValidServiceContext(context) || context->platform == nullptr)
+        return StatusV1(CABBIRD_STATUS_V1_INVALID_ARGUMENT, "plugin service context is invalid");
+    // The supplied lease already retains this generation through Freeze/drain.
+    try { return context->platform->WithUnityMethodHookRuntime(ScopedPlatformOwner(*context), lease, callback, callback_user); }
+    catch (...) { return StatusV1(CABBIRD_STATUS_V1_FAILED, "exception in method hook runtime callback"); }
+}
+
 CabbirdStatusV1 CABBIRD_CALL ReleaseHookV1(
     void* user, CabbirdGenerationHandleV1 handle) {
     return InvokeScopedPlatform(user, [&](PluginServiceContext& context) {
@@ -3602,7 +3625,7 @@ CabbirdStatusV1 CABBIRD_CALL WasPressedV1(
     return InvokeUiResourceService(user, [&](PluginServiceContext& context) {
         if (context.input == nullptr) return StatusV1(CABBIRD_STATUS_V1_UNAVAILABLE, "input is not ready");
         *pressed = context.input->WasPressed(
-            cabbird::InputControl::ForKey(static_cast<cabbird::InputKey>(virtual_key))) ? 1 : 0;
+            cabbird::InputControlForVirtualKey(static_cast<std::uint16_t>(virtual_key))) ? 1 : 0;
         return StatusV1(CABBIRD_STATUS_V1_OK);
     });
 }
@@ -3630,7 +3653,7 @@ CabbirdStatusV1 CABBIRD_CALL RegisterHotkeyV1(
         if (context.input == nullptr) return StatusV1(CABBIRD_STATUS_V1_UNAVAILABLE, "input is not ready");
         cabbird::HotkeySpec request;
         request.id = std::string(ServiceString(spec->id));
-        request.trigger = cabbird::InputControl::ForKey(static_cast<cabbird::InputKey>(spec->virtual_key));
+        request.trigger = cabbird::InputControlForVirtualKey(static_cast<std::uint16_t>(spec->virtual_key));
         request.modifiers = spec->modifiers;
         request.exact_modifiers = (spec->flags & CABBIRD_HOTKEY_V1_ALLOW_EXTRA_MODIFIERS) == 0;
         request.capture_policy = (spec->flags & CABBIRD_HOTKEY_V1_ALLOW_WHILE_UI_CAPTURED) != 0
@@ -4124,6 +4147,10 @@ CabbirdStatusV1 CABBIRD_CALL QueryServiceV1(
         *service = &context->signature;
         return StatusV1(CABBIRD_STATUS_V1_OK);
     }
+    if (id == CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID && minimum_version <= context->method_hook.service_version) {
+        *service = &context->method_hook;
+        return StatusV1(CABBIRD_STATUS_V1_OK);
+    }
     if (id == CABBIRD_HOOK_SERVICE_V1_ID &&
         minimum_version <= context->hook.service_version) {
         *service = &context->hook;
@@ -4513,9 +4540,7 @@ PluginManager::PluginManager(
     std::shared_ptr<cabbird::StructuredLogger> logger,
     cabbird::HotkeyDispatcher input_dispatcher,
     UiResourceWorkerDispatcher ui_resource_worker_dispatcher,
-    cabbird::IpcPost ipc_post,
-    PluginLoadPredicate load_predicate,
-    PluginActivationObserver activation_observer)
+    cabbird::IpcPost ipc_post)
     : root_(std::filesystem::absolute(root)),
       plugin_directory_(plugin_directory.is_absolute() ? std::move(plugin_directory)
                                                         : root_ / plugin_directory),
@@ -4531,8 +4556,6 @@ PluginManager::PluginManager(
        input_service_(std::move(input_dispatcher)),
        ui_resource_worker_dispatcher_(std::move(ui_resource_worker_dispatcher)),
        ui_resource_worker_gate_(std::make_shared<UiResourceWorkerGate>()),
-       load_predicate_(std::move(load_predicate)),
-       activation_observer_(std::move(activation_observer)),
        lifecycle_ledger_(std::make_shared<cabbird::ResourceLedger>()),
       platform_services_(std::make_unique<cabbird::ScopedPlatformServices>(
           memory_services_, lifecycle_ledger_)),
@@ -4721,33 +4744,8 @@ std::vector<PluginStopDiagnostic> PluginManager::StopDiagnostics() const {
     return stop_diagnostics_;
 }
 
-bool PluginManager::LoadAllowed(const cabbird::PluginCatalogEntry& entry) const {
-    return entry.manifest && (!load_predicate_ || load_predicate_(*entry.manifest));
-}
-
-void PluginManager::PublishSuspended(const cabbird::PluginCatalogEntry& entry) {
-    if (!entry.manifest) return;
-    PluginView view;
-    view.id = entry.manifest->id;
-    view.name = entry.manifest->name;
-    view.author = entry.manifest->author;
-    view.version = entry.manifest->version.ToString();
-    view.source = entry.entry_file;
-    view.package_directory = entry.package_root;
-    view.visible = false;
-    view.enabled = false;
-    view.state = "suspended";
-    view.status_reason = "suspended by Runtime recovery policy";
-    disabled_plugins_[view.id] = std::move(view);
-}
-
 bool PluginManager::LoadCatalogEntry(const cabbird::PluginCatalogEntry& entry, std::string* failure) {
     if (failure != nullptr) failure->clear();
-    if (!LoadAllowed(entry)) {
-        PublishSuspended(entry);
-        if (failure != nullptr) *failure = "suspended by Runtime recovery policy";
-        return false;
-    }
     cabbird::PluginShadowResult staged;
     RunPluginLoadStep([&] { staged = shadow_store_.Stage(entry); });
     if (!staged.Ok()) {
@@ -4759,26 +4757,7 @@ bool PluginManager::LoadCatalogEntry(const cabbird::PluginCatalogEntry& entry, s
     const std::filesystem::path source = entry.entry_file;
     const std::filesystem::path binary = staged.shadow->entry_file;
     const std::filesystem::path package = entry.package_root;
-    const std::string plugin_id(staged.shadow->manifest.id);
-    const std::uint64_t generation = staged.shadow->generation;
-    const auto publish_activation = [&](bool entering) noexcept {
-        try {
-            if (activation_observer_) {
-                activation_observer_(plugin_id, generation, entering);
-            }
-        } catch (...) {
-        }
-    };
-    publish_activation(true);
-    try {
-        const bool loaded = LoadBinary(
-            source, binary, package, std::move(*staged.shadow), failure);
-        publish_activation(false);
-        return loaded;
-    } catch (...) {
-        publish_activation(false);
-        throw;
-    }
+    return LoadBinary(source, binary, package, std::move(*staged.shadow), failure);
 }
 
 bool PluginManager::Activate(LoadedPlugin& plugin) {
@@ -4958,6 +4937,10 @@ bool PluginManager::Activate(LoadedPlugin& plugin) {
         sizeof(CabbirdHookServiceV1), CABBIRD_HOOK_SERVICE_V1_VERSION,
         &plugin.service_context,
         CreateHookV1, ReleaseHookV1, BeginHookCallbackV1, EndHookCallbackV1};
+    plugin.service_context.method_hook = {
+        sizeof(CabbirdUnityMethodHookServiceV1), CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_VERSION,
+        &plugin.service_context, CreateUnityMethodHookV1, RefreshUnityMethodHookV1,
+        ReleaseHookV1, BeginHookCallbackV1, EndHookCallbackV1, WithUnityMethodHookRuntimeV1};
     plugin.service_context.patch = {
         sizeof(CabbirdPatchServiceV1), CABBIRD_PATCH_SERVICE_V1_VERSION,
         &plugin.service_context, ApplyPatchV1, ReleasePatchV1};
@@ -5426,10 +5409,6 @@ void PluginManager::LoadAll() {
     }
     for (const std::string& id : plan.load_order) {
         const cabbird::PluginCatalogEntry* entry = catalog.Find(id);
-        if (entry != nullptr && !LoadAllowed(*entry)) {
-            PublishSuspended(*entry);
-            continue;
-        }
         const auto decision = enablement.find(id);
         if (entry != nullptr && decision != enablement.end() && !decision->second.enabled) {
             disabled_view(*entry, "disabled", decision->second.reason);
@@ -5565,7 +5544,7 @@ bool PluginManager::ReconcileEnablement(
         const auto* entry = catalog.Find(plugin->view.id);
         if (decision != decisions.end() && decision->second.enabled &&
             node != nullptr && node->state == cabbird::PluginDependencyState::Ready &&
-            entry != nullptr && LoadAllowed(*entry)) {
+            entry != nullptr) {
             retained.insert(plugin->view.id);
         }
     }
@@ -5647,9 +5626,7 @@ bool PluginManager::ReconcileEnablement(
     for (const auto& [id, decision] : decisions) {
         const auto* entry = catalog.Find(id);
         if (entry == nullptr) continue;
-        if (!LoadAllowed(*entry)) {
-            PublishSuspended(*entry);
-        } else if (quarantined(id) || active(id)) {
+        if (quarantined(id) || active(id)) {
             disabled_plugins_.erase(id);
         } else if (decision.enabled) {
             disabled_plugins_.erase(id);
@@ -5663,10 +5640,6 @@ bool PluginManager::ReconcileEnablement(
         const auto decision = decisions.find(id);
         if (decision == decisions.end() || !decision->second.enabled || active(id)) continue;
         const cabbird::PluginCatalogEntry* entry = catalog.Find(id);
-        if (entry != nullptr && !LoadAllowed(*entry)) {
-            PublishSuspended(*entry);
-            continue;
-        }
         if (entry == nullptr || !entry->manifest || quarantined(id)) {
             loaded = false;
             continue;
@@ -6294,10 +6267,6 @@ bool PluginManager::ReloadPackages(const std::vector<std::string>& package_names
     for (const std::string& id : plan.load_order) {
         if (!affected.contains(id)) continue;
         const cabbird::PluginCatalogEntry* entry = catalog.Find(id);
-        if (entry != nullptr && !LoadAllowed(*entry)) {
-            PublishSuspended(*entry);
-            continue;
-        }
         const auto decision = decisions.find(id);
         if (entry != nullptr && decision != decisions.end() && !decision->second.enabled) {
             publish_disabled(*entry, decision->second.reason);
@@ -6392,15 +6361,17 @@ void PluginManager::ApplyQueuedEnablementReload() {
             (reconciled ? "succeeded" : "failed"));
 }
 
-void PluginManager::Draw(void* imgui_context) {
+void PluginManager::Draw(void* imgui_context, const bool persistent_overlays_only) {
     g_draw_calls.fetch_add(1, std::memory_order_relaxed);
     const ScopedLogThreadDomain log_domain(cabbird::LogThreadDomain::Render);
     for (const auto& plugin : plugins_) {
         ReconcileWindowVisibility(*plugin);
-        const bool overlay_only = !plugin->view.visible;
+        if (persistent_overlays_only &&
+            !plugin->service_context.capabilities.HasCapability("ui-overlay-persistent")) continue;
+        const bool overlay_only = persistent_overlays_only || !plugin->view.visible;
         const bool draw_hidden_overlay = overlay_only &&
             plugin->service_context.capabilities.HasCapability("ui-overlay");
-        if (plugin->faulted || (!plugin->view.visible && !draw_hidden_overlay)) continue;
+        if (plugin->faulted || (overlay_only && !draw_hidden_overlay)) continue;
         auto callback = plugin->scope != nullptr
             ? plugin->scope->AcquireCallback(plugin->view.generation)
             : cabbird::PluginScope::CallbackLease{};
@@ -7003,6 +6974,8 @@ PluginRuntimeDiagnosticsSnapshot PluginManager::DiagnosticsSnapshot() const {
                     plugin.service_context.notifications.service_version, true},
                 ServiceCandidate{CABBIRD_SIGNATURE_SERVICE_V1_ID,
                     plugin.service_context.signature_v3.service_version, true},
+                ServiceCandidate{CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID,
+                    plugin.service_context.method_hook.service_version, true},
                 ServiceCandidate{CABBIRD_HOOK_SERVICE_V1_ID,
                     plugin.service_context.hook.service_version, true},
                 ServiceCandidate{CABBIRD_PATCH_SERVICE_V1_ID,
